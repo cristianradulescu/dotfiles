@@ -108,6 +108,11 @@ network() {
     esac
   done <<< "$active"
 
+  PROXY_MODE=$(gsettings get org.gnome.system.proxy mode)
+  if [[ "$PROXY_MODE" == "'auto'" ]]; then
+    vpn=$' \U000F0582'
+  fi
+
   if [ -z "$link" ]; then
     printf '%s offline' $'\U000F05AA'
     return

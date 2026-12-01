@@ -26,6 +26,12 @@ function jwt_decode() {
   echo "Expires at (exp): $(echo "$DECODED_PAYLOAD" | jq -r '.exp | todate' 2>/dev/null || echo "N/A")"
 }
 
+function saml_decode() {
+  SAML_RESPONSE=$1
+
+  php -r "echo base64_decode(urldecode('$SAML_RESPONSE'));"
+}
+
 # Truncate Symfony logs and clear dev cache
 # Usage: clean_symfony_dev [project_root]
 # If no path is provided, uses current directory
