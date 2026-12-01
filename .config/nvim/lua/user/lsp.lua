@@ -43,7 +43,7 @@ vim.lsp.enable({
   "docker_compose_language_service",
   "docker_language_server",
   -- "sqlls",  -- disabled: sqlfluff (via conform) is used for SQL files instead
-  "tsgo",
+  "tsc",
   "yamlls",
   "jsonls",
   "lemminx",  -- XML

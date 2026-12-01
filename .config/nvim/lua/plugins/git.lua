@@ -71,13 +71,13 @@ return {
           -- Hunk navigation: fall back to built-in ]c/[c when already in diff mode
           vim.keymap.set({ "n", "v" }, "]c", function()
             if vim.wo.diff then return "]c" end
-            vim.schedule(function() gs.nav_hunk("next") end)
+            vim.schedule(function() gs.nav_hunk("next", { target = "all" }) end)
             return "<Ignore>"
           end, { expr = true, buffer = bufnr, desc = "Next hunk" })
 
           vim.keymap.set({ "n", "v" }, "[c", function()
             if vim.wo.diff then return "[c" end
-            vim.schedule(function() gs.nav_hunk("prev") end)
+            vim.schedule(function() gs.nav_hunk("prev", { target = "all" }) end)
             return "<Ignore>"
           end, { expr = true, buffer = bufnr, desc = "Previous hunk" })
         end,

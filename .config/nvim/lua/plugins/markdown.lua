@@ -10,5 +10,22 @@ return {
     "MeanderingProgrammer/render-markdown.nvim",
     opts = {},
     ft   = { "markdown", "blink-cmp-documentation" },
+
+    keys = {
+      {
+        "<leader>md",
+        function()
+          require("render-markdown").buf_toggle()
+        end,
+        desc = "Markdown - Toggle buffer formatting",
+      },
+      {
+        "<leader>mD",
+        function()
+          require("render-markdown").toggle()
+        end,
+        desc = "Markdown - Toggle global formatting",
+      },
+    },
   },
 }
