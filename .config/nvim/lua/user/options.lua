@@ -27,6 +27,13 @@ vim.g.php_lsp = { "phpactor" }
 
 vim.opt.background = "dark"
 
+-- ui2 (EXPERIMENTAL, Neovim 0.12+): redesigned message + cmdline layer.
+-- The cmdline gets syntax highlighting, and long or multi-line messages
+-- expand the cmdline area instead of triggering "Press ENTER" prompts.
+-- :messages opens in a pager window. See `:help ui2`. Remove this line to
+-- go back to the classic message UI.
+require("vim._core.ui2").enable({})
+
 -- Rounded borders on all floating windows (requires Neovim 0.11+)
 vim.opt.winborder = "rounded"
 
