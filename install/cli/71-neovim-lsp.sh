@@ -39,14 +39,12 @@ lsp_install() {
   npm i intelephense \
     bash-language-server \
     twiggy-language-server \
-    @microsoft/compose-language-service \
     vscode-langservers-extracted \
     sql-language-server \
     @typescript/native-preview
   ln -sf ~/lsp/node_modules/.bin/intelephense           ~/lsp/bin/
   ln -sf ~/lsp/node_modules/.bin/bash-language-server   ~/lsp/bin/
   ln -sf ~/lsp/node_modules/.bin/twiggy-language-server ~/lsp/bin/
-  ln -sf ~/lsp/node_modules/.bin/docker-compose-langserver ~/lsp/bin/
   ln -sf ~/lsp/node_modules/.bin/vscode-json-language-server ~/lsp/bin/
   ln -sf ~/lsp/node_modules/.bin/sql-language-server    ~/lsp/bin/
   ln -sf ~/lsp/node_modules/.bin/tsgo                   ~/lsp/bin/
