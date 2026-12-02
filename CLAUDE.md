@@ -26,14 +26,14 @@ source install/cli/60-lazygit.sh install
 
 ### Testing
 
+There's no test framework or sandbox — validation is static:
+
 ```bash
-test/docker-test.sh              # interactive Ubuntu 24.04 container, dotfiles mounted read-only
-test/docker-test.sh --smoke      # non-interactive smoke test of the full CLI install
-test/docker-test.sh --smoke --php --nodejs   # smoke test with specific dev stacks enabled
-test/docker-test.sh --rebuild    # force rebuild the test image
+bash -n install/cli/71-neovim-lsp.sh        # syntax check
+shellcheck install/cli/71-neovim-lsp.sh     # lint (shellcheck is in 00-base.sh)
 ```
 
-There's no unit test framework — validation is either `bash -n <script>` syntax checking or a full/smoke run in the Docker sandbox above. Never test destructive/system-modifying scripts against the host machine.
+Never run destructive/system-modifying scripts against the host machine to test them.
 
 ## Architecture
 
@@ -57,6 +57,6 @@ There's no unit test framework — validation is either `bash -n <script>` synta
 
 - `.config/` — app configs symlinked into `~/.config` (nvim, tmux, alacritty, etc.). `.config/nvim` is the largest (Lua-based Neovim config under `lua/user/`, `lua/plugins/`, `lsp/`).
 - `install/cli/`, `install/gui/`, `install/optional/` — one script per installable package, see contract above.
-- `dev-setup/` — auxiliary dev tooling not tied to the installer framework (PHP Makefile, phpactor tweaks, a local reverse-proxy setup).
+- `dev-setup/` — auxiliary dev tooling not tied to the installer framework (a PHP project Makefile, a local proxy / reverse-tunnel setup).
 - `.zshrc` — standalone zsh config (no plugin framework): history, completion, key bindings, terminal title and the custom prompt are all defined inline; plugins (autosuggestions, syntax highlighting) come from apt. Aliases live in `.aliases`, shell functions in `.functions`.
 - `bin/` — scripts added to `$PATH` by `.zshrc`, including the `dotfiles` CLI itself.
