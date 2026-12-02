@@ -85,14 +85,13 @@ vim.api.nvim_create_autocmd("BufReadPost", {
 
 -- ============================================================================
 -- NoDiag — suppress diagnostics for specific file patterns
--- Avoids noise from:
---   - .env files: the shell/bash LSP flags undefined variables everywhere
---   - vendor/ trees: third-party code that shouldn't be touched
+-- Avoids noise from vendor/ trees: third-party code that shouldn't be touched.
+-- (.env files get Neovim's own `env` filetype, which no LSP attaches to.)
 -- ============================================================================
 local no_diag_group = vim.api.nvim_create_augroup("NoDiag", { clear = true })
 vim.api.nvim_create_autocmd({ "BufEnter" }, {
   desc = "Disable diagnostics for specific files",
-  pattern = { ".env", ".env.*", "*/vendor/*" },
+  pattern = { "*/vendor/*" },
   callback = function(event)
     vim.diagnostic.enable(false, { bufnr = event.buf })
   end,
