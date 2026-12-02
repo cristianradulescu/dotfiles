@@ -91,6 +91,12 @@ vim.api.nvim_create_autocmd("LspAttach", {
 -- :lua vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled())
 vim.lsp.inlay_hint.enable(true)
 
+-- Linked editing (Neovim 0.12+): while renaming one side of a linked range,
+-- e.g. an opening HTML/XML tag, the other side (the closing tag) is edited
+-- with it. Only active for servers that support
+-- textDocument/linkedEditingRange.
+vim.lsp.linked_editing_range.enable(true)
+
 -- ============================================================================
 -- LspAttach — document highlight
 -- Highlights all occurrences of the symbol under the cursor after the cursor
