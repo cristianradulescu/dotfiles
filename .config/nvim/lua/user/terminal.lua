@@ -40,14 +40,12 @@ vim.api.nvim_create_autocmd("TermOpen", {
   end,
 })
 
--- Hide line numbers and the sign column in terminal buffers; they have no
--- meaning there and just take up horizontal space.
+-- No spell checking in terminal buffers. Neovim's own TermOpen handler
+-- (0.11+) already turns off number, relativenumber, signcolumn, list, wrap
+-- and foldcolumn, so only spell (set globally in options.lua) is left.
 vim.api.nvim_create_autocmd("TermOpen", {
   pattern = "*",
   callback = function()
-    vim.opt_local.number = false
-    vim.opt_local.relativenumber = false
-    vim.opt_local.signcolumn = "no"
     vim.opt_local.spell = false
   end,
 })
