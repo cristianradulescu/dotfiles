@@ -45,6 +45,9 @@ vim.lsp.enable({
   "docker_language_server",  -- Dockerfile, Compose (yaml.docker-compose) and Bake files
   -- "sqlls",  -- disabled: sqlfluff (via conform) is used for SQL files instead
   "tsc",
+  "eslint",  -- only attaches where an ESLint config file exists
+  "html",
+  "cssls",
   "yamlls",
   "jsonls",
   "lemminx",  -- XML
