@@ -12,6 +12,24 @@ lsp_clone_or_pull() {
   cd "$dir" && git pull
 }
 
+# Link the Node-based servers' binaries into ~/lsp/bin (on $PATH). Called on
+# install and update, so servers added here get linked on existing machines.
+lsp_link_node_servers() {
+  local bin
+  for bin in \
+    intelephense \
+    bash-language-server \
+    twiggy-language-server \
+    vscode-json-language-server \
+    vscode-html-language-server \
+    vscode-css-language-server \
+    vscode-eslint-language-server \
+    sql-language-server \
+    tsgo; do
+    ln -sf ~/lsp/node_modules/.bin/"$bin" ~/lsp/bin/
+  done
+}
+
 lsp_install() {
   mkdir -p ~/lsp/bin
 
@@ -42,12 +60,7 @@ lsp_install() {
     vscode-langservers-extracted \
     sql-language-server \
     @typescript/native-preview
-  ln -sf ~/lsp/node_modules/.bin/intelephense           ~/lsp/bin/
-  ln -sf ~/lsp/node_modules/.bin/bash-language-server   ~/lsp/bin/
-  ln -sf ~/lsp/node_modules/.bin/twiggy-language-server ~/lsp/bin/
-  ln -sf ~/lsp/node_modules/.bin/vscode-json-language-server ~/lsp/bin/
-  ln -sf ~/lsp/node_modules/.bin/sql-language-server    ~/lsp/bin/
-  ln -sf ~/lsp/node_modules/.bin/tsgo                   ~/lsp/bin/
+  lsp_link_node_servers
   cd ~
 
   # [LSP] DockerLS
@@ -151,6 +164,7 @@ lsp_update() {
   # Node-based servers: npm update
   section "Updating Node-based language servers..."
   cd ~/lsp && npm update --ignore-scripts && cd ~
+  lsp_link_node_servers
 
   # DockerLS: re-install via Go
   section "Updating Docker Language Server..."
