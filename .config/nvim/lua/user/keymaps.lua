@@ -20,6 +20,9 @@
 --   Search
 --     <Esc>                clear search highlight and return to normal mode
 --
+--   Undo
+--     <leader>U            toggle the built-in undo tree panel (Neovim 0.12+)
+--
 --   Terminal keymaps live in terminal.lua
 
 -- Prevent <Space> from moving the cursor when used as the leader key
@@ -74,3 +77,16 @@ vim.keymap.set("v", "<A-k>", ":m '<-2<cr>gv=gv",        { desc = "Move selection
 -- highlighted on screen.
 vim.keymap.set({ "i", "n" }, "<esc>", "<cmd>noh<cr><esc>", { desc = "Escape and clear search highlight" })
 
+-- ============================================================================
+-- Undo tree
+-- Neovim's undo history is a tree, not a linear stack: undoing and then making
+-- a different change creates a new branch that plain :undo can't reach.
+-- Neovim 0.12 ships a built-in viewer (`:Undotree`) as an opt-in package; it
+-- is loaded on first use. open() toggles the panel and focuses it; the
+-- command opens it on the left, 30 columns wide.
+-- ============================================================================
+
+vim.keymap.set("n", "<leader>U", function()
+  vim.cmd.packadd("nvim.undotree")
+  require("undotree").open({ command = "topleft 30vnew" })
+end, { desc = "Toggle Undotree" })
