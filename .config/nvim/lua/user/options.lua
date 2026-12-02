@@ -174,13 +174,16 @@ vim.opt.undofile = true
 
 -- ============================================================================
 -- Folding
--- Uses a Lua helper that delegates to treesitter when a parser is available,
--- and falls back to no folding otherwise. foldlevel=99 keeps all folds open
--- on file open.
+-- Treesitter-based folds. vim.treesitter.foldexpr() returns "0" (no folds)
+-- for buffers without a parser, so no wrapper is needed. foldlevel=99 keeps
+-- all folds open on file open. An empty foldtext renders the first line of a
+-- closed fold with its normal syntax highlighting instead of the plain
+-- "+-- N lines: ..." summary.
 -- ============================================================================
 vim.opt.foldlevel = 99
 vim.opt.foldmethod = "expr"
-vim.opt.foldexpr = "v:lua.require'user.functions'.foldexpr()"
+vim.opt.foldexpr = "v:lua.vim.treesitter.foldexpr()"
+vim.opt.foldtext = ""
 
 -- ============================================================================
 -- Scroll
