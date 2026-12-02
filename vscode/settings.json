@@ -25,5 +25,8 @@
   "workbench.layoutControl.enabled": false,
   "vim.foldfix": true,
   "vim.leader": " ",
-  "vim.useSystemClipboard": true
+  "vim.useSystemClipboard": true,
+  "workbench.secondarySideBar.defaultVisibility": "hidden",
+  "chat.agent.enabled": false,
+  "chat.disableAIFeatures": true
 }

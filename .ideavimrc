@@ -38,7 +38,7 @@ Plug 'tpope/vim-commentary'
 
 "" -- Map IDE actions to IdeaVim -- https://jb.gg/abva4t
 "" Map \r to the Reformat Code action
-map <leader>cf <Action>(ReformatCode)`
+map <leader>cf <Action>(ReformatCode)
 
 "" Map <leader>d to start debug
 "map <leader>d <Action>(Debug)
@@ -51,6 +51,11 @@ map <leader>cf <Action>(ReformatCode)`
 map <leader>e <Action>(ActivateProjectToolWindow)
 
 map <leader>? <Action>(RecentFiles)
+
+" Jump to Navigation Bar (default Alt+Home), handy for browsing database tables
+" Pair with ALT+E for Jump To Source action in Keybindings for opening the
+" selected table
+map <leader>n <Action>(ShowNavBar)
 
 nnoremap ]d :action GotoNextError<CR>
 nnoremap [d :action GotoPreviousError<CR>
