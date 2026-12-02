@@ -1,13 +1,4 @@
 vim.lsp.config("yamlls", {
-  -- Have to add this for yamlls to understand that we support line folding
-  capabilities = {
-    textDocument = {
-      foldingRange = {
-        dynamicRegistration = false,
-        lineFoldingOnly = true,
-      },
-    },
-  },
   -- Lazy-load schemastore when the server starts. before_init is the native
   -- vim.lsp hook (on_new_config was nvim-lspconfig's legacy one and is ignored).
   -- Mutate settings in place: the client already holds a reference to the

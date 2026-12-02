@@ -1,8 +1,9 @@
 -- blink.cmp — fast Lua-native completion engine
 --
--- After setup, LSP capabilities are broadcast to all servers via
--- vim.lsp.config("*", ...) so every server knows which completion
--- features the client supports (e.g. snippet insertion, resolve).
+-- LSP capabilities: blink's own plugin/blink-cmp.lua already merges its
+-- completion capabilities (snippets, resolve, ...) into
+-- vim.lsp.config("*", ...) on Neovim 0.11+, and Neovim merges its default
+-- client capabilities underneath, so no manual setup is needed here.
 
 -- Register the markdown parser for blink's documentation popups so that
 -- doc comments with markdown formatting are highlighted correctly.
@@ -13,12 +14,6 @@ return {
   -- friendly-snippets provides a curated set of VSCode-style snippets for
   -- many languages, loaded automatically by blink's snippet source.
   version = "1.*",
-  config = function(_, opts)
-    require("blink.cmp").setup(opts)
-    -- Merge blink's extended capabilities into the global LSP client config
-    -- so all servers receive them without per-server configuration.
-    vim.lsp.config("*", { capabilities = require("blink.cmp").get_lsp_capabilities(nil, true) })
-  end,
   ---@module 'blink.cmp'
   ---@type blink.cmp.Config
   opts = {
