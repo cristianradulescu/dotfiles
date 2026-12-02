@@ -51,7 +51,8 @@ vim.lsp.enable({
   "gopls",
   "rust_analyzer",
   "php-diagls",
-  "pylsp",
+  "basedpyright",  -- Python: types, hover, navigation
+  "ruff",          -- Python: lint, format, imports
 })
 
 -- Enable PHP LSP server(s) selected via the feature flag in options.lua
