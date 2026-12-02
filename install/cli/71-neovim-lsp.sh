@@ -38,7 +38,6 @@ lsp_install() {
   lsp_clone_or_pull https://github.com/phpactor/phpactor ~/lsp/phpactor
   composer install --no-dev --optimize-autoloader
   ln -sf ~/lsp/phpactor/bin/phpactor ~/lsp/bin/
-  rm -rf ~/.config/phpactor && ln -sf ~/dotfiles/.config/phpactor ~/.config/phpactor
   cd ~
 
   # [LSP] LuaLS
