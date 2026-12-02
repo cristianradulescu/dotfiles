@@ -1,6 +1,6 @@
 -- conform.nvim — formatter dispatcher
 -- Runs external formatters per filetype and falls back to the LSP formatter
--- when no dedicated tool is configured (lsp_fallback = true in the keymap).
+-- when no dedicated tool is configured (lsp_format = "fallback" in the keymap).
 -- If neither is available, the keymap re-indents with `=` instead.
 -- vim.opt.formatexpr is pointed at conform in options.lua so that `gq` also
 -- uses it.
@@ -47,11 +47,11 @@ return {
       "<leader>cf",
       function()
         -- async = false: block until formatting completes before returning
-        -- lsp_fallback = true: use the LSP formatter when no conform formatter matches
+        -- lsp_format = "fallback": use the LSP formatter when no conform formatter matches
         -- timeout_ms: conform's sync path defaults to 1000ms, too tight for
         -- some formatters' cold start; only the value passed here applies
         -- (a per-formatter timeout_ms config has no effect on the sync path).
-        local formatted = require("conform").format({ async = false, lsp_fallback = true, quiet = false, timeout_ms = 10000 })
+        local formatted = require("conform").format({ async = false, lsp_format = "fallback", quiet = false, timeout_ms = 10000 })
 
         -- No formatter or LSP formatter available (e.g. plain PHP projects):
         -- re-indent with `=` instead, which follows indentexpr and the
