@@ -49,6 +49,7 @@ vim.lsp.enable({
   "jsonls",
   "lemminx",  -- XML
   "gopls",
+  "rust_analyzer",
   "php-diagls",
   "pylsp",
 })
