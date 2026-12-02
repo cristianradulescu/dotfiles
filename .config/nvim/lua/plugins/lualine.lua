@@ -91,7 +91,7 @@ return {
           {
             -- Custom CWD component
             function()
-              local current_path = vim.loop.cwd() or ""
+              local current_path = vim.uv.cwd() or ""
 
               -- Shorten the path to just the parent directory name when the
               -- full path is long, to avoid overflowing the statusline.
@@ -155,8 +155,8 @@ return {
             -- Show the effective indent style for the current buffer so it is
             -- always clear whether the file uses spaces or tabs, and how wide.
             function()
-              if vim.api.nvim_buf_get_option(0, "expandtab") then
-                return vim.api.nvim_buf_get_option(0, "shiftwidth") .. " spc"
+              if vim.bo.expandtab then
+                return vim.bo.shiftwidth .. " spc"
               end
               return "tabs"
             end,

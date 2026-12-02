@@ -88,7 +88,7 @@ local function open_floating_terminal()
     border   = "rounded",
   })
 
-  vim.fn.termopen(vim.o.shell)
+  vim.fn.jobstart(vim.o.shell, { term = true })
 
   vim.api.nvim_create_autocmd("TermClose", {
     buffer = buf,

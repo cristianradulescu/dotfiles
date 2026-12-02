@@ -23,16 +23,8 @@ end
 ---@param bg?  boolean  When true, return the background colour instead
 ---@return string?
 function M.color(name, bg)
-  ---@type {foreground?: number, background?: number}?
-  local hl = vim.api.nvim_get_hl and vim.api.nvim_get_hl(0, { name = name, link = false })
-    or vim.api.nvim_get_hl_by_name(name, true)
-
-  ---@diagnostic disable-next-line: undefined-field
-  local color = nil
-  if hl then
-    -- nvim_get_hl returns integer keys; nvim_get_hl_by_name uses "foreground"/"background"
-    color = bg and (hl.bg or hl.background) or (hl.fg or hl.foreground)
-  end
+  local hl = vim.api.nvim_get_hl(0, { name = name, link = false })
+  local color = hl[bg and "bg" or "fg"]
   return color and string.format("#%06x", color) or nil
 end
 
