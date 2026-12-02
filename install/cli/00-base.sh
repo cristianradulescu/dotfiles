@@ -19,6 +19,7 @@ base_install() {
     htop \
     ripgrep fd-find tree pv \
     jq xq \
+    shellcheck shfmt \
     unzip \
     apt-file \
     build-essential autoconf make cmake gettext g++ ninja-build clang \
