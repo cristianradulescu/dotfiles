@@ -11,6 +11,9 @@
 --          support, installed via `pipx install --editable ~/Development/sqlfluff`)
 --   twig → djlint
 --   json → jq
+--   js/ts/jsx/tsx, css/scss/less, html → prettier, only in projects with a
+--          Prettier config (.prettierrc*, prettier.config.*, or a "prettier"
+--          key in package.json); elsewhere the LSP formatter is used
 -- Hardcoded fallback .sqlfluff, used when a project doesn't provide its own.
 local fallback_sqlfluff_config = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":h") .. "/conform/.sqlfluff"
 
@@ -30,6 +33,14 @@ return {
           end,
           require_cwd = false,
         },
+
+        -- Only run Prettier where the project configures it. Without a
+        -- config conform treats it as unavailable, so <leader>cf falls back
+        -- to the LSP formatter (tsc, cssls, html). conform resolves the
+        -- project's node_modules/.bin/prettier before a global one.
+        prettier = {
+          require_cwd = true,
+        },
       },
 
       formatters_by_ft = {
@@ -37,6 +48,14 @@ return {
         sql  = function() return { "sqlfluff" } end,
         twig = function() return { "djlint" } end,
         json = function() return { "jq" } end,
+        javascript      = function() return { "prettier" } end,
+        javascriptreact = function() return { "prettier" } end,
+        typescript      = function() return { "prettier" } end,
+        typescriptreact = function() return { "prettier" } end,
+        css             = function() return { "prettier" } end,
+        scss            = function() return { "prettier" } end,
+        less            = function() return { "prettier" } end,
+        html            = function() return { "prettier" } end,
         -- php = function() return { "php_cs_fixer" } end,
       },
     })
