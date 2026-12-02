@@ -8,10 +8,13 @@ vim.lsp.config("yamlls", {
       },
     },
   },
-  -- lazy-load schemastore when needed
-  on_new_config = function(new_config)
-    new_config.settings.yaml.schemas =
-      vim.tbl_deep_extend("force", new_config.settings.yaml.schemas or {}, require("schemastore").yaml.schemas())
+  -- Lazy-load schemastore when the server starts. before_init is the native
+  -- vim.lsp hook (on_new_config was nvim-lspconfig's legacy one and is ignored).
+  -- Mutate settings in place: the client already holds a reference to the
+  -- same table and sends it via workspace/didChangeConfiguration.
+  before_init = function(_, config)
+    config.settings.yaml.schemas =
+      vim.tbl_deep_extend("force", config.settings.yaml.schemas or {}, require("schemastore").yaml.schemas())
   end,
   settings = {
     redhat = { telemetry = { enabled = false } },

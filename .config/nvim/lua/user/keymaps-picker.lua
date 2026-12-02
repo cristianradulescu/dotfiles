@@ -28,9 +28,11 @@
 --   <leader>ss       search document symbols (LSP)
 --   <leader>sc       search workspace symbols (LSP)
 --   gd               go to definition (LSP)
---   gr               go to references (LSP)
---   gI               go to implementation (LSP)
---   <leader>D        go to type definition (LSP)
+--   grr              go to references (LSP)
+--   gri              go to implementation (LSP)
+--   grt              go to type definition (LSP)
+--   (grr/gri/grt replace Neovim 0.12's built-in LSP defaults of the same
+--   names; a bare `gr` would be ambiguous with them and wait timeoutlen)
 --   <leader>ca       code actions (LSP, or vim.lsp.buf.code_action fallback)
 
 local M = {}
@@ -135,21 +137,21 @@ end
 
 --- List all references to the symbol under the cursor.
 function M.goto_references(picker, picker_func, picker_func_params)
-  vim.keymap.set("n", "gr", function()
+  vim.keymap.set("n", "grr", function()
     picker[picker_func](picker_func_params)
   end, { desc = "Goto references" })
 end
 
 --- Go to the implementation of an interface method or abstract member.
 function M.goto_implementation(picker, picker_func, picker_func_params)
-  vim.keymap.set("n", "gI", function()
+  vim.keymap.set("n", "gri", function()
     picker[picker_func](picker_func_params)
   end, { desc = "Goto implementation" })
 end
 
 --- Go to the type definition of the symbol under the cursor.
 function M.goto_typedef(picker, picker_func, picker_func_params)
-  vim.keymap.set("n", "<leader>D", function()
+  vim.keymap.set("n", "grt", function()
     picker[picker_func](picker_func_params)
   end, { desc = "Type definition" })
 end

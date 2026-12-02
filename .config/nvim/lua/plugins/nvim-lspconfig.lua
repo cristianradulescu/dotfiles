@@ -14,9 +14,7 @@
 return {
   {
     "neovim/nvim-lspconfig",
-    opts = {
-      inlay_hints = { enabled = true },
-    },
+    -- Inlay hints are enabled in user/lsp.lua via vim.lsp.inlay_hint.enable().
     config = function()
       -- Deliberately empty: server configuration is done in lsp/*.lua files
       -- using vim.lsp.config() and vim.lsp.enable().

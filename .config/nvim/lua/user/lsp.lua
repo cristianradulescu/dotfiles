@@ -18,13 +18,15 @@
 --   lsp_on_attach
 --     - Registers the :PhpactorReindex command when phpactor attaches, which
 --       triggers a full workspace reindex (useful after composer updates).
---     - Maps <C-k> to signature help for every buffer that has an LSP client.
 --
 --   lsp_document_highlight
 --     - When the attached server supports documentHighlight, sets up
 --       CursorHold/CursorHoldI to highlight all references to the symbol
---       under the cursor, and CursorMoved to clear them.
+--       under the cursor, and CursorMoved to clear them (in a per-buffer
+--       augroup, so re-attaching doesn't duplicate them).
 --       CursorHold fires after vim.opt.updatetime ms of inactivity (250 ms).
+--
+-- Inlay hints are enabled globally for every server that supports them.
 --
 -- Diagnostics display
 --   virtual_text   enabled — show the message inline at the end of the line
@@ -78,13 +80,16 @@ vim.api.nvim_create_autocmd("LspAttach", {
       end, { desc = "Phpactor: reindex workspace" })
     end
 
-    -- Show function signature help in a floating window
-    vim.keymap.set("n", "<C-k>", vim.lsp.buf.signature_help, {
-      buffer = args.buf,
-      desc   = "LSP signature help",
-    })
+    -- Signature help: use the built-in insert-mode <C-s> (Neovim 0.11+).
+    -- A normal-mode <C-k> map here would shadow the global <C-k>
+    -- "go to upper window" mapping from keymaps.lua in every LSP buffer.
   end,
 })
+
+-- Inlay hints (parameter names, inferred types) for every server that
+-- supports them. Toggle at runtime with
+-- :lua vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled())
+vim.lsp.inlay_hint.enable(true)
 
 -- ============================================================================
 -- LspAttach — document highlight
@@ -101,21 +106,24 @@ vim.api.nvim_create_autocmd("LspAttach", {
       return
     end
 
+    -- One augroup per buffer, cleared on every attach, so a second
+    -- highlight-capable server or an :lsp restart doesn't stack duplicates.
+    local group = vim.api.nvim_create_augroup("lsp_document_highlight_" .. args.buf, { clear = true })
+
     vim.api.nvim_create_autocmd({ "CursorHold", "CursorHoldI" }, {
+      group    = group,
       buffer   = args.buf,
       desc     = "Highlight references to symbol under cursor",
-      callback = function()
-        local clients = vim.lsp.get_clients({ bufnr = 0 })
-        for _, c in ipairs(clients) do
-          if c.server_capabilities.documentHighlightProvider then
-            vim.lsp.buf.document_highlight()
-            return
-          end
+      callback = function(ev)
+        -- The server may have detached since this autocmd was created
+        if #vim.lsp.get_clients({ bufnr = ev.buf, method = "textDocument/documentHighlight" }) > 0 then
+          vim.lsp.buf.document_highlight()
         end
       end,
     })
 
     vim.api.nvim_create_autocmd("CursorMoved", {
+      group    = group,
       buffer   = args.buf,
       desc     = "Clear symbol highlight references",
       callback = function()

@@ -164,10 +164,21 @@ vim.api.nvim_create_autocmd("BufReadPost", {
 -- ============================================================================
 local session_group = vim.api.nvim_create_augroup("SimpleSession", { clear = true })
 
+-- Captured once at startup: the argument list can change later (:args, :next).
+local started_with_files = vim.fn.argc(-1) > 0
+
 vim.api.nvim_create_autocmd("VimLeavePre", {
   group = session_group,
   desc = "Save session on exit",
   callback = function()
+    -- Only save sessions started without file arguments (the same condition
+    -- the restore below uses). Otherwise a one-off `nvim somefile` — e.g.
+    -- zsh edit-command-line or `crontab -e` with EDITOR=nvim — would
+    -- overwrite the project's session with that single buffer.
+    if started_with_files then
+      return
+    end
+
     local session_dir = vim.fn.getcwd() .. "/.nvim"
     local session_file = session_dir .. "/session.vim"
 

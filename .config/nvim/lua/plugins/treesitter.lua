@@ -20,9 +20,10 @@
 --     recommendation for the main-branch rewrite.
 --   - On every FileType event we:
 --       1) map filetype -> treesitter language
---       2) install that parser on first use (if available and not installed)
+--       2) install that parser on first use (if available and not installed),
+--          deferring 3) and 4) until the install finishes
 --       3) start treesitter highlighting for the buffer
---       4) set indentexpr to nvim-treesitter's indent helper
+--       4) only if that succeeded, set indentexpr to nvim-treesitter's helper
 return {
   {
     "nvim-treesitter/nvim-treesitter",
@@ -59,12 +60,16 @@ return {
         installed[lang] = true
       end
 
-      local function ensure_parser(lang)
-        if not lang or not available[lang] or installed[lang] then
+      -- Start highlighting and use treesitter indentation for the buffer.
+      -- indentexpr is only switched over when a parser actually started, so
+      -- filetypes without one keep their own (filetype-plugin) indentexpr.
+      local function attach(bufnr, lang)
+        if not vim.api.nvim_buf_is_valid(bufnr) then
           return
         end
-        installed[lang] = true
-        treesitter.install(lang)
+        if pcall(vim.treesitter.start, bufnr, lang) then
+          vim.bo[bufnr].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+        end
       end
 
       -- Main-branch replacement for old configs.setup({ auto_install = true,
@@ -73,13 +78,25 @@ return {
         group = vim.api.nvim_create_augroup("UserTreesitter", { clear = true }),
         callback = function(args)
           local bufnr = args.buf
-          local filetype = vim.bo[bufnr].filetype
-          local lang = vim.treesitter.language.get_lang(filetype)
+          local lang = vim.treesitter.language.get_lang(vim.bo[bufnr].filetype)
+          if not lang then
+            return
+          end
 
-          ensure_parser(lang)
+          -- Parser available but not installed yet: install it (async) and
+          -- attach once it's done, so the first buffer gets highlighting
+          -- without having to be reopened.
+          if available[lang] and not installed[lang] then
+            installed[lang] = true
+            treesitter.install(lang):await(function()
+              vim.schedule(function()
+                attach(bufnr, lang)
+              end)
+            end)
+            return
+          end
 
-          pcall(vim.treesitter.start, bufnr, lang)
-          vim.bo[bufnr].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+          attach(bufnr, lang)
         end,
       })
 
