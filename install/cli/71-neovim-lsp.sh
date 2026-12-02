@@ -88,6 +88,11 @@ lsp_install() {
   rm -f /tmp/phpantom.tar.gz
 
 
+  # [LSP] Python: basedpyright (types) + ruff (lint, format, imports)
+  section "Installing Python language servers (basedpyright, ruff)..."
+  pipx install --force basedpyright
+  pipx install --force ruff
+
   # [FORMATTER] djlint, sqlfluff, lsp-devtools
   section "Installing Python formatters (djlint, sqlfluff, lsp-devtools)..."
   pipx install --force djlint
@@ -150,6 +155,11 @@ lsp_update() {
   # DockerLS: re-install via Go
   section "Updating Docker Language Server..."
   go install github.com/docker/docker-language-server/cmd/docker-language-server@latest
+
+  # Python language servers (installed on first update if missing)
+  section "Updating Python language servers (basedpyright, ruff)..."
+  pipx upgrade basedpyright || pipx install basedpyright
+  pipx upgrade ruff || pipx install ruff
 
   # Python formatters
   section "Updating Python formatters (djlint, sqlfluff, lsp-devtools)..."
