@@ -97,6 +97,13 @@ vim.lsp.inlay_hint.enable(true)
 -- textDocument/linkedEditingRange.
 vim.lsp.linked_editing_range.enable(true)
 
+-- On-type formatting (Neovim 0.12+): after typing a server-defined trigger
+-- character (usually <CR>), the server may adjust the text just typed:
+--   lua_ls  reformats the line just finished ({a=1} -> { a = 1 })
+--   yamlls  indents the new line after a `key:` line
+-- Only active for servers that support textDocument/onTypeFormatting.
+vim.lsp.on_type_formatting.enable(true)
+
 -- ============================================================================
 -- LspAttach — document highlight
 -- Highlights all occurrences of the symbol under the cursor after the cursor
