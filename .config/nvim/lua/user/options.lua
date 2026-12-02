@@ -106,20 +106,14 @@ vim.opt.splitbelow = true  -- Horizontal splits open below
 -- ============================================================================
 -- Diff mode
 -- Used for `git mergetool`, fugitive's Gdiffsplit/Gvdiffsplit, and any
--- :diffthis session. Aligns similar lines within a hunk (linematch) and
--- highlights only the changed characters within a line (inline:char),
--- instead of highlighting the whole line — closer to the JetBrains-style
--- diff view.
+-- :diffthis session. Neovim 0.12's default already includes
+-- indent-heuristic, inline:char (highlight only the changed characters
+-- within a line — closer to the JetBrains-style diff view) and linematch:40
+-- (align similar lines within a hunk). On top of that: the histogram diff
+-- algorithm, and line matching for hunks of up to 60 lines instead of 40.
 -- ============================================================================
-vim.opt.diffopt = {
-  "internal",
-  "filler",
-  "closeoff",
-  "algorithm:histogram",
-  "indent-heuristic",
-  "linematch:60",
-  "inline:char",
-}
+vim.opt.diffopt:remove("linematch:40")
+vim.opt.diffopt:append({ "algorithm:histogram", "linematch:60" })
 
 -- ============================================================================
 -- Search
