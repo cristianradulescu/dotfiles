@@ -42,8 +42,7 @@ vim.lsp.enable({
   "bashls",
   "lua_ls",
   "twiggy_language_server",
-  "docker_compose_language_service",
-  "docker_language_server",
+  "docker_language_server",  -- Dockerfile, Compose (yaml.docker-compose) and Bake files
   -- "sqlls",  -- disabled: sqlfluff (via conform) is used for SQL files instead
   "tsc",
   "yamlls",
