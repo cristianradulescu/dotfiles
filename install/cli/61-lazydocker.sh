@@ -5,7 +5,7 @@
 PACKAGE_NAME="LazyDocker"
 
 lazydocker_installed_version() {
-  is_installed lazydocker && lazydocker --version | awk '{print $3}' | tr -d ','
+  is_installed lazydocker && lazydocker --version | awk '/^Version:/ {print $2}'
 }
 
 lazydocker_download_install() {
