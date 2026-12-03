@@ -58,6 +58,11 @@ vim.lsp.enable({
   "ruff",          -- Python: lint, format, imports
 })
 
+-- Kotlin: only on machines with the Android setup (install/optional/android.sh)
+if vim.fn.executable(vim.fn.expand("~/lsp/kotlin-lsp/bin/intellij-server")) == 1 then
+  vim.lsp.enable("kotlin_lsp")
+end
+
 -- Enable PHP LSP server(s) selected via the feature flag in options.lua
 for _, server in ipairs(vim.g.php_lsp) do
   vim.lsp.enable(server)

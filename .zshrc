@@ -259,6 +259,13 @@ export EDITOR='nvim'
 export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
 
+# Android development (installed by `dotfiles install android`)
+if [[ -d "$HOME/Android/Sdk" ]]; then
+  export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+  export ANDROID_HOME="$HOME/Android/Sdk"
+  path=("$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" $path)
+fi
+
 # Plugins from apt (zsh-syntax-highlighting must be sourced last)
 source /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh 2>/dev/null  # fish-like suggestions from history
 source /etc/zsh_command_not_found 2>/dev/null                              # suggest apt package for unknown commands
