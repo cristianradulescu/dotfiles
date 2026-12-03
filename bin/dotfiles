@@ -22,34 +22,84 @@ Examples:
 EOF
 }
 
-list_packages() {
-  echo "Available packages:"
-  echo ""
-  echo "CLI Tools:"
-  for script in "$DOTFILES_DIR"/install/cli/*.sh; do
-    [ -f "$script" ] && echo "  - $(basename "$script" .sh)"
-  done
-  echo ""
-  echo "GUI Tools:"
-  for script in "$DOTFILES_DIR"/install/gui/*.sh; do
-    [ -f "$script" ] && echo "  - $(basename "$script" .sh)"
-  done
-  echo ""
-  echo "Optional:"
-  for script in "$DOTFILES_DIR"/install/optional/*.sh; do
-    [ -f "$script" ] && echo "  - $(basename "$script" .sh)"
+# Package name shown to the user: filename without .sh and numeric prefix
+_package_name() {
+  local name
+  name="$(basename "$1" .sh)"
+  echo "${name#[0-9]*-}"
+}
+
+# Print names in space-padded columns, filled top-to-bottom, fitting the terminal
+_print_columns() {
+  local count=$# width=$((NAME_WIDTH + 3)) cols rows row col idx line
+  [ "$count" -eq 0 ] && return
+  cols=$((COLUMNS_WIDTH / width))
+  [ "$cols" -lt 1 ] && cols=1
+  rows=$(( (count + cols - 1) / cols ))
+  local -a items=("$@")
+  for ((row = 0; row < rows; row++)); do
+    line="  "
+    for ((col = 0; col < cols; col++)); do
+      idx=$((col * rows + row))
+      [ "$idx" -lt "$count" ] && line+="$(printf '%-*s' "$width" "${items[idx]}")"
+    done
+    echo "${line%"${line##*[! ]}"}"
   done
 }
 
-_find_script() {
-  local package="$1"
-  if [ -f "$DOTFILES_DIR/install/cli/$package.sh" ]; then
-    echo "$DOTFILES_DIR/install/cli/$package.sh"
-  elif [ -f "$DOTFILES_DIR/install/gui/$package.sh" ]; then
-    echo "$DOTFILES_DIR/install/gui/$package.sh"
-  elif [ -f "$DOTFILES_DIR/install/optional/$package.sh" ]; then
-    echo "$DOTFILES_DIR/install/optional/$package.sh"
+# Print one group of packages: colored header with count, names in columns
+_list_group() {
+  local title="$1" dir="$2" script
+  local -a names=()
+  for script in "$DOTFILES_DIR/install/$dir/"*.sh; do
+    [ -f "$script" ] && names+=("$(_package_name "$script")")
+  done
+
+  printf '%s%s%s %s(%d)%s\n' "$C_BOLD$C_HEAD" "$title" "$C_RESET" "$C_DIM" "${#names[@]}" "$C_RESET"
+  _print_columns "${names[@]}"
+  echo ""
+}
+
+list_packages() {
+  # Colors only on a terminal, and only if NO_COLOR is not set
+  if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_BOLD=$'\033[1m' C_HEAD=$'\033[34m' C_DIM=$'\033[2m' C_RESET=$'\033[0m'
+  else
+    C_BOLD='' C_HEAD='' C_DIM='' C_RESET=''
   fi
+  COLUMNS_WIDTH="$(tput cols 2>/dev/null || echo 80)"
+  COLUMNS_WIDTH=$((COLUMNS_WIDTH - 2))  # room for the indent
+
+  # Same column width for every group, so the grids line up
+  local script name
+  NAME_WIDTH=0
+  for script in "$DOTFILES_DIR"/install/{cli,gui,optional}/*.sh; do
+    [ -f "$script" ] || continue
+    name="$(_package_name "$script")"
+    [ "${#name}" -gt "$NAME_WIDTH" ] && NAME_WIDTH=${#name}
+  done
+
+  _list_group "CLI Tools" cli
+  _list_group "GUI Tools" gui
+  _list_group "Optional" optional
+}
+
+_find_script() {
+  local package="$1" dir match
+  for dir in cli gui optional; do
+    # Exact filename first (works with or without the numeric prefix)
+    if [ -f "$DOTFILES_DIR/install/$dir/$package.sh" ]; then
+      echo "$DOTFILES_DIR/install/$dir/$package.sh"
+      return
+    fi
+    # Then any numeric prefix: NN-<package>.sh
+    for match in "$DOTFILES_DIR/install/$dir/"[0-9]*-"$package".sh; do
+      if [ -f "$match" ]; then
+        echo "$match"
+        return
+      fi
+    done
+  done
 }
 
 install_package() {
@@ -98,7 +148,7 @@ update_all() {
     [ -f "$script" ] || continue
 
     local name
-    name="$(basename "$script" .sh)"
+    name="$(_package_name "$script")"
     ((checked++))
 
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
