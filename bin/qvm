@@ -391,7 +391,7 @@ is_running() { vm_pid "$1" >/dev/null; }
 IMG_FORMAT="" IMG_VSIZE=0 IMG_BACKING="" IMG_ERROR=""
 image_info() {
   local out
-  IMG_FORMAT="" IMG_VSIZE=0 IMG_BACKING="" IMG_ERROR=""
+  IMG_FORMAT="" IMG_VSIZE=0 IMG_BACKING="" IMG_DATA_FILE="" IMG_ERROR=""
   if ! out=$(qemu-img info -- "$1" 2>&1); then
     IMG_ERROR=${out##*$'\n'}
     return 1
@@ -399,6 +399,8 @@ image_info() {
   IMG_FORMAT=$(awk -F': ' '/^file format:/ { print $2; exit }' <<<"$out")
   IMG_VSIZE=$(sed -n 's/^virtual size: .*(\([0-9]*\) bytes)$/\1/p' <<<"$out" | head -n 1)
   IMG_BACKING=$(awk -F': ' '/^backing file:/ { print $2; exit }' <<<"$out")
+  # A qcow2 "external data file" makes QEMU use another host file as the disk's data.
+  IMG_DATA_FILE=$(awk -F': ' '/^ *data file:/ { print $2; exit }' <<<"$out")
   [[ $IMG_VSIZE =~ ^[0-9]+$ ]] || IMG_VSIZE=0
 }
 
@@ -419,6 +421,10 @@ check_image() {
   fi
   if [[ -n $IMG_BACKING ]]; then
     bad "images with a backing file are not supported (backing file: $IMG_BACKING)"; return 1
+  fi
+  # Refused: a downloaded image could point it at any host file the VM would then read and write.
+  if [[ -n $IMG_DATA_FILE ]]; then
+    bad "images with an external data file are not supported (data file: $IMG_DATA_FILE)"; return 1
   fi
   if ((IMG_VSIZE == 0)); then bad "could not read the image's disk size"; return 1; fi
 }
