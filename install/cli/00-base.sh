@@ -28,6 +28,8 @@ base_install() {
     net-tools nmap dnsutils lsof \
     openjdk-21-jre openjdk-21-jdk \
     pipx \
+    qemu-system-x86 qemu-utils qemu-system-gui qemu-system-modules-spice qemu-system-modules-opengl \
+    ovmf socat usbutils virt-viewer \
     wl-clipboard
   
   export PATH=$HOME/.local/bin:$PATH

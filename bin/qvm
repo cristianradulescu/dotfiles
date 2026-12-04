@@ -1,0 +1,1950 @@
+#!/usr/bin/env bash
+# qvm — manage QEMU/KVM virtual machines from the shell.
+#
+# Single-file script: copy or symlink it into a directory on your PATH.
+# Each VM lives in $QVM_HOME/<name>/ (vm.conf, disk.qcow2, OVMF_VARS.fd, runtime files).
+
+QVM_VERSION="0.10.0"
+
+# ----------------------------------------------------------------------------
+# settings (override with environment variables)
+# ----------------------------------------------------------------------------
+QVM_HOME="${QVM_HOME:-$HOME/vms}"
+QVM_DEFAULT_CPUS="${QVM_DEFAULT_CPUS:-2}"
+QVM_DEFAULT_RAM_GB="${QVM_DEFAULT_RAM_GB:-4}"
+QVM_DEFAULT_DISK_GB="${QVM_DEFAULT_DISK_GB:-20}"
+QVM_SSH_PORT_BASE="${QVM_SSH_PORT_BASE:-2222}"
+QVM_QEMU="${QVM_QEMU:-qemu-system-x86_64}"
+
+# Keys allowed in vm.conf, in the order they are written.
+CONF_KEYS=(NAME CPUS RAM_MB DISK_GB ISO FIRMWARE MAC SSH_PORT SSH_USER FORWARDS USB GL CREATED)
+declare -gA CONF=()
+
+usage() {
+  cat <<EOF
+qvm $QVM_VERSION — manage QEMU/KVM virtual machines
+
+Usage: qvm <command> [arguments]
+
+Commands:
+  create [name] [options]      Create a VM; asks for anything not given as an option
+      --name NAME              lowercase letters, digits and '-'
+      --cpus N                 virtual CPUs (default $QVM_DEFAULT_CPUS)
+      --ram GB                 memory in GB (default $QVM_DEFAULT_RAM_GB)
+      --disk GB                disk size in GB, thin-provisioned (default $QVM_DEFAULT_DISK_GB)
+      --iso PATH|none          installer ISO to boot a blank disk from
+      --image PATH             prebuilt VM disk (.qcow2) to use instead of a blank disk
+      --move | --copy          move (default) or copy the --image into the VM folder
+      --firmware uefi|bios     (default uefi)
+      --ssh-port PORT          host port forwarded to guest port 22 (default: first free from $QVM_SSH_PORT_BASE)
+      --yes                    don't ask for confirmation
+      --start [--headless]     start the VM after creating it
+
+  start <name> [--headless]    Start a VM and open a viewer window (remote-viewer), or not
+                               (--headless). Closing the viewer leaves the VM running
+  view <name>                  Open a viewer window on a running VM
+  stop <name> [--force] [--timeout SEC]
+                               Ask the guest to shut down (ACPI); --force kills it
+  status <name>                Running or stopped (exit status 0 if running, 1 if not)
+  list                         All VMs with state, resources and SSH port (alias: ls)
+  info <name>                  Everything about one VM
+  delete <name> [--yes]        Delete a VM and its disk; asks you to type its name (alias: rm)
+  edit <name> [options]        Change a stopped VM; asks for each value if no option is given
+      --cpus N  --ram GB  --disk GB (grow only)  --iso PATH|none
+      --ssh-port PORT  --ssh-user USER|none  --3d on|off  --yes
+                               --3d: OpenGL acceleration with the host GPU (virgl), for
+                               smoother desktops; off by default (more host exposure)
+  eject <name>                 Remove the ISO (also from a running VM)
+  console <name>               Attach to the serial console (leave with Ctrl-])
+  ssh [user@]<name> [command]  SSH into a running VM (user: given, else edit --ssh-user,
+                               else ssh's default)
+  usb <name> [list]            USB devices passed to the VM, and whether they work
+  usb <name> attach [vendor:product]
+                               Pass a host USB device (e.g. a Wi-Fi adapter) to the VM;
+                               no ID: pick from a list. Offers a udev rule (sudo) when
+                               the device needs access. Applies to a running VM at once
+  usb <name> detach <vendor:product>
+                               Give the device back to the host
+  forward <name> [list]        List port forwards, SSH included (alias: fwd)
+  forward <name> add [tcp:|udp:]HOST:GUEST [--lan]
+                               Forward a host port to a guest port; localhost only
+                               unless --lan. Applies to a running VM at once
+  forward <name> remove [tcp:|udp:]HOST
+                               Remove the forward from that host port
+  snapshot <name> [list]                   List snapshots (alias: snap)
+  snapshot <name> create [snapshot]        Take one (default name: date-time)
+  snapshot <name> revert <snapshot> [--yes]  Go back to one; later changes are lost
+  snapshot <name> delete <snapshot> [--yes]  Delete one
+                               Snapshots cover the disk and UEFI variables; the VM must
+                               be stopped to take, revert or delete them
+  help                         Show this help
+  version                      Show the version
+
+Every VM also gets:
+  a shared folder <vm folder>/shared; in the guest:
+      sudo mount -t 9p -o trans=virtio,version=9p2000.L host /mnt/host
+  clipboard sharing and automatic desktop resizing in the viewer window
+      (host: remote-viewer from virt-viewer; guest: spice-vdagent)
+
+Environment:
+  QVM_HOME        where VMs are stored (now: $QVM_HOME)
+  QVM_OVMF_CODE, QVM_OVMF_VARS   UEFI firmware files, if not auto-detected
+EOF
+}
+
+# ----------------------------------------------------------------------------
+# helpers: output
+# ----------------------------------------------------------------------------
+say()  { printf '%s\n' "$*"; }
+warn() { printf 'qvm: warning: %s\n' "$*" >&2; }
+die()  { printf 'qvm: error: %s\n' "$*" >&2; exit 1; }
+# Message shown when an answer to a prompt is rejected.
+bad()  { printf '  ! %s\n' "$*" >&2; }
+
+interactive() { [[ -t 0 ]]; }
+
+# ----------------------------------------------------------------------------
+# helpers: prompts
+# ----------------------------------------------------------------------------
+
+# ask_yn <question> <y|n default>  -> exit status 0 for yes
+# Non-interactive: returns the default.
+ask_yn() {
+  local question=$1 def=$2 reply hint="[y/N]"
+  [[ $def == y ]] && hint="[Y/n]"
+  if ! interactive; then [[ $def == y ]]; return; fi
+  while :; do
+    read -r -p "$question $hint " reply || die "input closed"
+    reply=${reply:-$def}
+    case ${reply,,} in
+      y|yes) return 0 ;;
+      n|no)  return 1 ;;
+      *)     bad "answer y or n" ;;
+    esac
+  done
+}
+
+# resolve <var> <label> <default> <validator> [validator args...]
+# Fills <var> from: its current value (set by a command-line option), a prompt
+# (interactive), or the default (non-interactive). The validator is called with
+# the value as its last argument, prints why it is rejected and returns 1.
+resolve() {
+  local -n _rv=$1
+  local label=$2 def=$3 reply
+  shift 3
+  if [[ -n $_rv ]]; then
+    "$@" "$_rv" || die "invalid $label: $_rv"
+    return
+  fi
+  if ! interactive; then
+    _rv=$def
+    "$@" "$_rv" || die "$label: no valid value (pass it as an option)"
+    return
+  fi
+  while :; do
+    read -r -p "$label${def:+ [$def]}: " reply || die "input closed"
+    reply=${reply:-$def}
+    reply=${reply/#\~/$HOME}
+    if "$@" "$reply"; then _rv=$reply; return; fi
+  done
+}
+
+# ----------------------------------------------------------------------------
+# helpers: validators (value is always the last argument)
+# ----------------------------------------------------------------------------
+check_int() {  # check_int <min> <max> <value>
+  local min=$1 max=$2 v=$3
+  if [[ ! $v =~ ^[1-9][0-9]{0,8}$ ]] || ((v < min || v > max)); then
+    bad "enter a whole number from $min to $max"
+    return 1
+  fi
+}
+
+name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; }
+
+check_new_name() {
+  local n=$1
+  if [[ -z $n ]]; then bad "a name is required"; return 1; fi
+  if ! name_ok "$n"; then
+    bad "use up to 32 lowercase letters, digits or '-' (not first)"; return 1
+  fi
+  if [[ -e $QVM_HOME/$n ]]; then bad "'$QVM_HOME/$n' already exists"; return 1; fi
+}
+
+check_ram() {
+  local gb=$1 host_gb
+  host_gb=$(host_ram_gb)
+  check_int 1 "$host_gb" "$gb" || return 1
+  if ((gb * 4 > host_gb * 3)); then
+    warn "${gb} GB is more than 75% of this host's ${host_gb} GB"
+  fi
+}
+
+check_disk() {
+  local gb=$1 free_gb
+  check_int 1 65536 "$gb" || return 1
+  free_gb=$(free_disk_gb "$QVM_HOME")
+  if ((gb > free_gb)); then
+    warn "${gb} GB is more than the ${free_gb} GB free; the disk grows as used and may fill up"
+  fi
+}
+
+check_firmware() {
+  case $1 in
+    bios) return 0 ;;
+    uefi)
+      if [[ -z $OVMF_CODE ]]; then
+        bad "UEFI firmware (OVMF) not found; install it (package ovmf / edk2-ovmf) or choose bios"
+        return 1
+      fi ;;
+    *) bad "choose uefi or bios"; return 1 ;;
+  esac
+}
+
+check_iso() {
+  local f=$1
+  [[ $f == none ]] && return 0
+  if [[ $f == *$'\n'* ]]; then bad "path must not contain a newline"; return 1; fi
+  if [[ ! -f $f ]]; then bad "not a file: $f"; return 1; fi
+  if [[ ! -r $f ]]; then bad "not readable: $f"; return 1; fi
+}
+
+check_port() {
+  check_int 1024 65535 "$1" || return 1
+  if port_in_use "$1"; then bad "port $1 is already used"; return 1; fi
+}
+
+# ----------------------------------------------------------------------------
+# helpers: host and VM facts
+# ----------------------------------------------------------------------------
+host_cpus()   { nproc; }
+host_ram_gb() { awk '/^MemTotal:/ { printf "%d", $2 / 1048576 }' /proc/meminfo; }
+
+# free_disk_gb <path>: free space on the filesystem holding <path> (or its nearest existing parent)
+free_disk_gb() {
+  local p=$1
+  while [[ ! -e $p ]]; do p=$(dirname "$p"); done
+  df -Pk -- "$p" | awk 'NR == 2 { printf "%d", $4 / 1048576 }'
+}
+
+kvm_usable() { [[ -r /dev/kvm && -w /dev/kvm ]]; }
+
+# Detects matching UEFI code/vars files. Sets OVMF_CODE and OVMF_VARS ("" if none).
+OVMF_CODE="" OVMF_VARS=""
+find_ovmf() {
+  if [[ -n ${QVM_OVMF_CODE:-} || -n ${QVM_OVMF_VARS:-} ]]; then
+    OVMF_CODE=${QVM_OVMF_CODE:-} OVMF_VARS=${QVM_OVMF_VARS:-}
+    [[ -r $OVMF_CODE && -r $OVMF_VARS ]] ||
+      die "QVM_OVMF_CODE and QVM_OVMF_VARS must both point to readable files"
+    return
+  fi
+  local pair code vars
+  for pair in \
+    /usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd \
+    /usr/share/edk2/x64/OVMF_CODE.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd \
+    /usr/share/edk2/ovmf/OVMF_CODE.fd:/usr/share/edk2/ovmf/OVMF_VARS.fd \
+    /usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd; do
+    code=${pair%%:*} vars=${pair#*:}
+    if [[ -r $code && -r $vars ]]; then
+      OVMF_CODE=$code OVMF_VARS=$vars
+      return
+    fi
+  done
+}
+
+need() {  # need <command>...: die with an install hint if any is missing
+  local c missing=()
+  for c in "$@"; do command -v "$c" >/dev/null || missing+=("$c"); done
+  ((${#missing[@]} == 0)) && return
+  die "missing: ${missing[*]}. Install QEMU tools, e.g.
+  Debian/Ubuntu: sudo apt install qemu-system-x86 qemu-utils ovmf socat virt-viewer
+  Fedora:        sudo dnf install qemu-kvm qemu-img edk2-ovmf socat virt-viewer
+  Arch:          sudo pacman -S qemu-desktop edk2-ovmf socat virt-viewer"
+}
+
+# port_in_use <port>: a VM's SSH port or forward (TCP or UDP), or something listening on it now
+port_in_use() {
+  local p=$1 f
+  for f in "$QVM_HOME"/*/vm.conf; do
+    [[ -f $f ]] || continue
+    awk -F= -v p="$p" '
+      $1 == "SSH_PORT" && $2 == p { found = 1 }
+      $1 == "FORWARDS" {
+        n = split($2, fw, " ")
+        for (i = 1; i <= n; i++) { split(fw[i], part, ":"); if (part[3] == p) found = 1 }
+      }
+      END { exit !found }' "$f" && return 0
+  done
+  if command -v ss >/dev/null; then
+    [[ -n $(ss -Htuln "sport = :$p" 2>/dev/null) ]] && return 0
+  fi
+  return 1
+}
+
+next_free_port() {
+  local p=$QVM_SSH_PORT_BASE
+  while port_in_use "$p"; do
+    p=$((p + 1))
+    ((p <= 65535)) || die "no free port found from $QVM_SSH_PORT_BASE"
+  done
+  printf '%s' "$p"
+}
+
+random_mac() {
+  printf '52:54:00:%02x:%02x:%02x' $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256))
+}
+
+human_size() { numfmt --to=iec --suffix=B "$(stat -L -c %s -- "$1")"; }
+
+# QEMU option values separate fields with ','; a literal ',' must be doubled.
+qesc() { printf '%s' "${1//,/,,}"; }
+
+# ----------------------------------------------------------------------------
+# helpers: VM files
+# ----------------------------------------------------------------------------
+vm_dir() { printf '%s/%s' "$QVM_HOME" "$1"; }
+
+# require_vm <name>: the VM must exist
+require_vm() {
+  local n=$1
+  [[ -n $n ]] || die "which VM? (give its name)"
+  name_ok "$n" || die "invalid VM name: $n"
+  [[ -f $(vm_dir "$n")/vm.conf ]] || die "no VM named '$n' in $QVM_HOME"
+}
+
+# load_conf <name>: read vm.conf into CONF without executing it, then check values
+load_conf() {
+  local name=$1 file line key
+  file=$(vm_dir "$name")/vm.conf
+  CONF=()
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ ! $line =~ ^([A-Z_]+)=(.*)$ ]]; then
+      warn "$file: ignoring line: $line"; continue
+    fi
+    key=${BASH_REMATCH[1]}
+    if [[ " ${CONF_KEYS[*]} " == *" $key "* ]]; then
+      CONF[$key]=${BASH_REMATCH[2]}
+    else
+      warn "$file: ignoring unknown key $key"
+    fi
+  done <"$file"
+
+  local k
+  for k in CPUS RAM_MB SSH_PORT; do
+    [[ ${CONF[$k]:-} =~ ^[1-9][0-9]*$ ]] || die "$file: $k must be a positive number"
+  done
+  [[ ${CONF[MAC]:-} =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] || die "$file: MAC is not valid"
+  [[ ${CONF[FIRMWARE]:-} =~ ^(uefi|bios)$ ]] || die "$file: FIRMWARE must be uefi or bios"
+  [[ ${CONF[GL]:-off} =~ ^(on|off)$ ]] || die "$file: GL must be on or off"
+  # Forwards go into QEMU's option string: allow only exactly this shape.
+  local fw fws=()
+  read -ra fws <<<"${CONF[FORWARDS]:-}"
+  for fw in "${fws[@]}"; do
+    if [[ ! $fw =~ ^(tcp|udp):(127\.0\.0\.1|0\.0\.0\.0):([1-9][0-9]{0,4}):([1-9][0-9]{0,4})$ ]] ||
+      ((BASH_REMATCH[3] > 65535 || BASH_REMATCH[4] > 65535)); then
+      die "$file: invalid entry in FORWARDS: $fw (expected e.g. tcp:127.0.0.1:8080:80)"
+    fi
+  done
+  local dev devs=()
+  read -ra devs <<<"${CONF[USB]:-}"
+  for dev in "${devs[@]}"; do
+    [[ $dev =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]] || die "$file: invalid entry in USB: $dev (expected e.g. 0bda:8812)"
+  done
+}
+
+# save_conf <name>: write CONF to vm.conf (atomically)
+save_conf() {
+  local file k
+  file=$(vm_dir "$1")/vm.conf
+  {
+    say "# qvm VM config: one KEY=value per line. Edit only while the VM is stopped."
+    for k in "${CONF_KEYS[@]}"; do
+      [[ -n ${CONF[$k]+set} ]] && printf '%s=%s\n' "$k" "${CONF[$k]}"
+    done
+  } >"$file.tmp"
+  mv -- "$file.tmp" "$file"
+}
+
+# vm_pid <name>: print the PID of the VM's QEMU process; fails if it is not running
+vm_pid() {
+  local pidfile pid
+  pidfile=$(vm_dir "$1")/qemu.pid
+  [[ -r $pidfile ]] || return 1
+  read -r pid <"$pidfile" || return 1
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ $(readlink "/proc/$pid/exe" 2>/dev/null) == *qemu-system* ]] || return 1
+  printf '%s' "$pid"
+}
+
+is_running() { vm_pid "$1" >/dev/null; }
+
+# ----------------------------------------------------------------------------
+# create
+# ----------------------------------------------------------------------------
+
+# --- boot source: an installer ISO or a prebuilt qcow2 disk image, given by path ---
+
+# image_info <file>: sets IMG_FORMAT, IMG_VSIZE (bytes), IMG_BACKING, or IMG_ERROR on failure.
+# Runs without -U, so an image in use by a running QEMU fails with a lock error.
+IMG_FORMAT="" IMG_VSIZE=0 IMG_BACKING="" IMG_ERROR=""
+image_info() {
+  local out
+  IMG_FORMAT="" IMG_VSIZE=0 IMG_BACKING="" IMG_ERROR=""
+  if ! out=$(qemu-img info -- "$1" 2>&1); then
+    IMG_ERROR=${out##*$'\n'}
+    return 1
+  fi
+  IMG_FORMAT=$(awk -F': ' '/^file format:/ { print $2; exit }' <<<"$out")
+  IMG_VSIZE=$(sed -n 's/^virtual size: .*(\([0-9]*\) bytes)$/\1/p' <<<"$out" | head -n 1)
+  IMG_BACKING=$(awk -F': ' '/^backing file:/ { print $2; exit }' <<<"$out")
+  [[ $IMG_VSIZE =~ ^[0-9]+$ ]] || IMG_VSIZE=0
+}
+
+check_image() {
+  local f=$1 parent
+  if [[ $f == *$'\n'* ]]; then bad "path must not contain a newline"; return 1; fi
+  if [[ ! -f $f ]]; then bad "not a file: $f"; return 1; fi
+  if [[ ! -r $f ]]; then bad "not readable: $f"; return 1; fi
+  parent=$(dirname -- "$(realpath -- "$f")")
+  if [[ -f $parent/vm.conf ]]; then bad "this is the disk of VM '${parent##*/}'"; return 1; fi
+  if ! image_info "$f"; then bad "cannot read the image: $IMG_ERROR"; return 1; fi
+  if [[ $IMG_FORMAT != qcow2 ]]; then
+    local out=${f%.*}.qcow2
+    [[ $out != "$f" ]] || out=${f%.*}-converted.qcow2
+    bad "not a qcow2 image (format: ${IMG_FORMAT:-unknown}). Convert it first:"
+    bad "qemu-img convert -O qcow2 '$f' '$out'"
+    return 1
+  fi
+  if [[ -n $IMG_BACKING ]]; then
+    bad "images with a backing file are not supported (backing file: $IMG_BACKING)"; return 1
+  fi
+  if ((IMG_VSIZE == 0)); then bad "could not read the image's disk size"; return 1; fi
+}
+
+# classify_source <file>: sets SRC_TYPE to iso or image, or explains why the file can't be used
+SRC_TYPE=none SRC=""
+classify_source() {
+  local f=$1
+  case ${f,,} in
+    *.iso)   check_iso "$f" && SRC_TYPE=iso; return ;;
+    *.qcow2) check_image "$f" && SRC_TYPE=image; return ;;
+    *.7z|*.zip|*.xz|*.gz|*.zst|*.bz2|*.tar)
+      bad "this looks like an archive; unpack it first, then give the .qcow2 inside"; return 1 ;;
+  esac
+  if [[ -f $f ]] && image_info "$f" && [[ $IMG_FORMAT == qcow2 ]]; then
+    check_image "$f" && SRC_TYPE=image; return
+  fi
+  bad "expected an installer .iso or a .qcow2 disk image: $f"
+  return 1
+}
+
+# read_source: asks for the path of an ISO or qcow2 image (Enter for none).
+# Sets SRC_TYPE and SRC.
+read_source() {
+  local path
+  while :; do
+    read -e -r -p "Boot from (path to an .iso or .qcow2 image, Enter for none): " path ||
+      die "input closed"
+    if [[ -z $path ]]; then SRC_TYPE=none SRC=""; return; fi
+    path=${path/#\~/$HOME}
+    if classify_source "$path"; then SRC=$path; return; fi
+  done
+}
+
+# detect_firmware <qcow2>: prints uefi or bios from the partition table, or nothing if unsure.
+# Reads the first 34 sectors (MBR, GPT header and partition entries); needs no root.
+detect_firmware() {
+  local tmp hex i type
+  tmp=$(mktemp)
+  if ! qemu-img dd -U -f qcow2 -O raw bs=512 count=34 if="$1" of="$tmp" 2>/dev/null; then
+    rm -f -- "$tmp"; return 0
+  fi
+  hex=$(od -An -v -tx1 -- "$tmp" | tr -d ' \n')
+  rm -f -- "$tmp"
+  ((${#hex} == 34 * 512 * 2)) || return 0
+
+  # Each byte is 2 hex characters. GPT: header "EFI PART" at sector 1,
+  # 128 entries of 128 bytes from sector 2; the type GUID is an entry's first 16 bytes.
+  if [[ ${hex:1024:16} == 4546492050415254 ]]; then
+    local esp=0 biosboot=0
+    for ((i = 0; i < 128; i++)); do
+      type=${hex:2048 + i * 256:32}
+      case $type in
+        28732ac11ff8d211ba4b00a0c93ec93b) esp=1 ;;       # EFI system partition
+        4861682149646f6e744e656564454649) biosboot=1 ;;  # BIOS boot partition
+      esac
+    done
+    if ((esp)); then printf uefi; elif ((biosboot)); then printf bios; fi
+    return 0
+  fi
+
+  # MBR: signature 55aa at byte 510; 4 entries from byte 446, type at byte 4 of each.
+  if [[ ${hex:1020:4} == 55aa ]]; then
+    for ((i = 0; i < 4; i++)); do
+      [[ ${hex:(446 + i * 16 + 4) * 2:2} == ef ]] && { printf uefi; return 0; }
+    done
+    printf bios
+  fi
+}
+
+# suggest_name <image>: a valid, unused VM name made from the image's file name, or nothing
+suggest_name() {
+  local s=${1##*/}
+  s=${s%.*}
+  s=${s,,}
+  s=${s//[^a-z0-9-]/-}
+  while [[ $s == *--* ]]; do s=${s//--/-}; done
+  s=${s#-}
+  s=${s:0:32}
+  s=${s%-}
+  if name_ok "$s" && [[ ! -e $QVM_HOME/$s ]]; then printf '%s' "$s"; fi
+}
+
+check_disk_grow() {  # check_disk_grow <min GB> <value>
+  local min=$1 v=$2
+  if [[ ! $v =~ ^[1-9][0-9]{0,8}$ ]] || ((v < min || v > 65536)); then
+    bad "enter a whole number from $min (the image's size; it can't shrink) to 65536"
+    return 1
+  fi
+}
+
+# Set while create builds a new VM folder; the folder is removed on exit unless creation
+# finished. Cleared before the user's image is moved in, so it is never deleted.
+_qvm_partial_dir=""
+cleanup_partial() {
+  if [[ -n $_qvm_partial_dir && -d $_qvm_partial_dir ]]; then
+    rm -rf -- "$_qvm_partial_dir"
+    warn "removed incomplete VM directory $_qvm_partial_dir"
+  fi
+}
+
+# --- create ---
+
+cmd_create() {
+  local name="" cpus="" ram="" disk="" iso="" image="" firmware="" port="" place=""
+  local yes=0 start=0 headless=0
+  while (($#)); do
+    case $1 in
+      --*=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+    esac
+    case $1 in
+      --name|--cpus|--ram|--disk|--iso|--image|--firmware|--ssh-port)
+        (($# >= 2)) || die "$1 needs a value"
+        case $1 in
+          --name) name=$2 ;; --cpus) cpus=$2 ;; --ram) ram=$2 ;; --disk) disk=$2 ;;
+          --iso) iso=$2 ;; --image) image=$2 ;; --firmware) firmware=$2 ;;
+          --ssh-port) port=$2 ;;
+        esac
+        shift 2 ;;
+      --move) place=move; shift ;;
+      --copy) place=copy; shift ;;
+      --yes|-y) yes=1; shift ;;
+      --start) start=1; shift ;;
+      --headless) headless=1; shift ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for create: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1; shift ;;
+    esac
+  done
+  [[ -z $iso || -z $image ]] || die "use either --iso or --image, not both"
+
+  need qemu-img "$QVM_QEMU"
+  find_ovmf
+  mkdir -p -- "$QVM_HOME"
+
+  interactive && say "Create a new VM (press Enter to accept the [default])."
+
+  # 1. Boot source: decides the defaults for name, disk size and firmware.
+  SRC_TYPE=none SRC=""
+  if [[ -n $image ]]; then
+    image=${image/#\~/$HOME}
+    classify_source "$image" || die "invalid image: $image"
+    [[ $SRC_TYPE == image ]] || die "$image is an ISO; use --iso"
+    SRC=$image
+  elif [[ -n $iso && $iso != none ]]; then
+    iso=${iso/#\~/$HOME}
+    classify_source "$iso" || die "invalid ISO: $iso"
+    [[ $SRC_TYPE == iso ]] || die "$iso is a disk image; use --image"
+    SRC=$iso
+  elif [[ -z $iso ]] && interactive; then
+    read_source
+  fi
+  [[ $SRC_TYPE == none ]] || SRC=$(realpath -- "$SRC")
+
+  local img_gb=0 fw_detected="" name_def=""
+  if [[ $SRC_TYPE == image ]]; then
+    img_gb=$(((IMG_VSIZE + 1073741823) / 1073741824))
+    fw_detected=$(detect_firmware "$SRC")
+    name_def=$(suggest_name "$SRC")
+  fi
+
+  # 2. Name and resources.
+  resolve name "VM name" "$name_def" check_new_name
+  resolve cpus "CPUs (host has $(host_cpus))" "$QVM_DEFAULT_CPUS" check_int 1 "$(host_cpus)"
+  resolve ram "RAM in GB (host has $(host_ram_gb))" "$QVM_DEFAULT_RAM_GB" check_ram
+  if [[ $SRC_TYPE == image ]]; then
+    resolve disk "Disk size in GB (image's disk is $img_gb GB; enter more to enlarge it)" "$img_gb" check_disk_grow "$img_gb"
+  else
+    resolve disk "Disk size in GB ($(free_disk_gb "$QVM_HOME") GB free)" "$QVM_DEFAULT_DISK_GB" check_disk
+  fi
+
+  # 3. Firmware: from the image's partition table when there is one.
+  local fw_default=uefi fw_label="Firmware (uefi/bios)"
+  if [[ $SRC_TYPE == image ]]; then
+    if [[ -n $fw_detected ]]; then
+      fw_default=$fw_detected fw_label="Firmware (uefi/bios, detected: $fw_detected)"
+    else
+      fw_label="Firmware (uefi/bios, could not detect)"
+    fi
+  fi
+  if [[ $fw_default == uefi && -z $OVMF_CODE ]]; then
+    warn "UEFI firmware (OVMF) not found; defaulting to bios"
+    fw_default=bios
+  fi
+  resolve firmware "$fw_label" "$fw_default" check_firmware
+
+  if [[ -n $port ]]; then
+    check_port "$port" || die "invalid SSH port: $port"
+  else
+    port=$(next_free_port)
+  fi
+
+  local dir
+  dir=$(vm_dir "$name")
+  # UNIX socket paths are limited to 108 bytes.
+  ((${#dir} + 12 < 108)) || die "VM path too long for QEMU sockets: $dir (use a shorter QVM_HOME)"
+
+  # 4. The image becomes <dir>/disk.qcow2: moved (default) or copied.
+  if [[ $SRC_TYPE == image ]]; then
+    if [[ -z $place ]]; then
+      place=move
+      if interactive && ((!yes)); then
+        local reply
+        while :; do
+          read -r -p "Move or copy the image into the VM folder? [M/c] " reply || die "input closed"
+          case ${reply,,} in
+            ''|m|move) place=move; break ;;
+            c|copy) place=copy; break ;;
+            *) bad "answer m or c" ;;
+          esac
+        done
+      fi
+    fi
+    # A copy, or a move to another filesystem, needs room for the whole file.
+    if [[ $place == copy || $(stat -c %d -- "$SRC") != $(stat -c %d -- "$QVM_HOME") ]]; then
+      local need_kb
+      need_kb=$(du -k -- "$SRC" | cut -f1)
+      ((need_kb < $(free_disk_gb "$QVM_HOME") * 1048576)) ||
+        die "not enough free space in $QVM_HOME for the image ($(human_size "$SRC"))"
+    fi
+  fi
+
+  local disk_desc="$disk GB (qcow2, grows as used)" source_desc="none (blank disk)"
+  case $SRC_TYPE in
+    iso) source_desc="ISO $SRC" ;;
+    image)
+      if [[ $place == copy ]]; then
+        source_desc="image $SRC (copied into the VM folder)"
+      else
+        source_desc="image $SRC (moved into the VM folder)"
+      fi
+      disk_desc="$disk GB"
+      ((disk > img_gb)) && disk_desc+=" (image grown from $img_gb GB)" ;;
+  esac
+
+  say ""
+  say "Summary"
+  printf '  %-9s %s\n' \
+    Name "$name" \
+    CPUs "$cpus" \
+    RAM "$ram GB" \
+    Disk "$disk_desc" \
+    Source "$source_desc" \
+    Firmware "$firmware" \
+    SSH "localhost:$port -> guest port 22" \
+    Location "$dir"
+  say ""
+  if ((!yes)) && interactive && ! ask_yn "Create this VM?" y; then
+    say "Cancelled."
+    return
+  fi
+
+  # 5. Build the VM folder. mkdir without -p: it must not exist yet, so the cleanup
+  # only ever removes a folder made here.
+  mkdir -- "$dir" || die "could not create $dir"
+  _qvm_partial_dir=$dir
+  trap cleanup_partial EXIT
+
+  if [[ $firmware == uefi ]]; then
+    cp -- "$OVMF_VARS" "$dir/OVMF_VARS.fd"
+    chmod u+w -- "$dir/OVMF_VARS.fd"
+  fi
+
+  if [[ $SRC_TYPE == image && $place == copy ]]; then
+    say "Copying the image (this can take a while)..."
+    cp --reflink=auto -- "$SRC" "$dir/disk.qcow2.part" || die "could not copy the image"
+    mv -- "$dir/disk.qcow2.part" "$dir/disk.qcow2"
+  elif [[ $SRC_TYPE == image ]]; then
+    # From here on the folder holds the user's image: never remove it automatically.
+    _qvm_partial_dir=""
+    trap - EXIT
+    if [[ $(stat -c %d -- "$SRC") != $(stat -c %d -- "$dir") ]]; then
+      say "Moving the image to another filesystem (this can take a while)..."
+    fi
+    if ! mv -- "$SRC" "$dir/disk.qcow2"; then
+      rm -f -- "$dir/OVMF_VARS.fd"
+      rmdir -- "$dir" 2>/dev/null || true
+      die "could not move the image; it was left at $SRC"
+    fi
+  else
+    qemu-img create -q -f qcow2 -- "$dir/disk.qcow2" "${disk}G" ||
+      die "qemu-img could not create the disk"
+  fi
+
+  local iso_conf=""
+  [[ $SRC_TYPE != iso ]] || iso_conf=$SRC
+  CONF=(
+    [NAME]=$name [CPUS]=$cpus [RAM_MB]=$((ram * 1024)) [DISK_GB]=$disk
+    [ISO]=$iso_conf
+    [FIRMWARE]=$firmware [MAC]=$(random_mac) [SSH_PORT]=$port
+    [CREATED]=$(date -Iseconds)
+  )
+  save_conf "$name"
+  mkdir -p -- "$dir/shared"
+  _qvm_partial_dir=""
+  trap - EXIT
+
+  say "Created VM '$name' in $dir"
+  if [[ $SRC_TYPE == image ]] && ((disk > img_gb)); then
+    if qemu-img resize -q -f qcow2 -- "$dir/disk.qcow2" "${disk}G"; then
+      say "Grew the disk to $disk GB. Grow the partition and filesystem inside the guest to use it."
+    else
+      warn "could not grow the disk to $disk GB; it stays at $img_gb GB"
+    fi
+  fi
+
+  if ((!start && !yes)) && interactive; then
+    case $SRC_TYPE in
+      iso)   ask_yn "Start it now and boot the installer?" y && start=1 ;;
+      image) ask_yn "Start it now?" y && start=1 ;;
+      none)  ask_yn "Start it now?" n && start=1 ;;
+    esac
+  fi
+  if ((start)); then
+    local args=("$name")
+    ((headless)) && args+=(--headless)
+    cmd_start "${args[@]}"
+  else
+    say "Start it with: qvm start $name"
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# run
+# ----------------------------------------------------------------------------
+
+# QEMU lists the options but exits with status 1, so look at what it prints.
+spice_supported() {
+  local out
+  out=$("$QVM_QEMU" -spice help 2>&1) || true
+  [[ $out == *"spice options:"* ]]
+}
+
+# pick_display <want: gui|headless>: how the VM is shown. Prints one of:
+#   spice-view  SPICE server + a remote-viewer window (clipboard, auto-resize)
+#   spice       SPICE server only; `qvm view` opens a window later
+#   gtk | sdl   QEMU's own window (no clipboard in most builds; closing it stops the VM)
+#   none        no display at all
+pick_display() {
+  local spice=0
+  if spice_supported; then spice=1; fi
+  if [[ $1 == gui && -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
+    warn "no graphical session found; starting headless"
+    set -- headless
+  fi
+  if [[ $1 == headless ]]; then
+    if ((spice)); then printf spice; else printf none; fi
+    return
+  fi
+  if ((spice)) && command -v remote-viewer >/dev/null; then
+    printf spice-view
+    return
+  fi
+  ((spice)) && warn "install virt-viewer (remote-viewer) for clipboard sharing and automatic resizing; using QEMU's basic window"
+  local available
+  available=$("$QVM_QEMU" -display help 2>/dev/null)
+  if grep -qx gtk <<<"$available"; then printf gtk
+  elif grep -qx sdl <<<"$available"; then printf sdl
+  else
+    warn "this QEMU has no GTK or SDL display (install qemu-system-gui); starting headless"
+    printf none
+  fi
+}
+
+# netdev_spec: QEMU's user-mode network with the SSH forward and any extra FORWARDS
+netdev_spec() {
+  local spec="user,id=net0,hostfwd=tcp:127.0.0.1:${CONF[SSH_PORT]}-:22" fw fws=() proto addr hp gp
+  read -ra fws <<<"${CONF[FORWARDS]:-}"
+  for fw in "${fws[@]}"; do
+    IFS=: read -r proto addr hp gp <<<"$fw"
+    spec+=",hostfwd=$proto:$addr:$hp-:$gp"
+  done
+  printf '%s' "$spec"
+}
+
+# usb_args: -device options for the USB devices passed to the loaded VM
+usb_args() {
+  local dev devs=()
+  read -ra devs <<<"${CONF[USB]:-}"
+  for dev in "${devs[@]}"; do
+    printf '%s\n' -device "usb-host,vendorid=0x${dev%:*},productid=0x${dev#*:},id=usb-${dev/:/-}"
+  done
+}
+
+# render_node: the first GPU render node this user may open, e.g. /dev/dri/renderD128
+render_node() {
+  local n
+  for n in /dev/dri/renderD*; do
+    if [[ -c $n && -r $n && -w $n ]]; then printf '%s' "$n"; return 0; fi
+  done
+  return 1
+}
+
+# build_qemu_cmd <name> <display>: fills the QEMU_CMD array from CONF.
+# Also sets QVM_GL_ACTIVE (1 when 3D acceleration is in use).
+QEMU_CMD=()
+build_qemu_cmd() {
+  local name=$1 display=$2 dir
+  dir=$(vm_dir "$name")
+
+  QEMU_CMD=(
+    "$QVM_QEMU"
+    -name "guest=$name,process=qvm-$name"
+    -machine q35
+    -smp "${CONF[CPUS]}"
+    -m "${CONF[RAM_MB]}"
+  )
+  if kvm_usable; then
+    QEMU_CMD+=(-accel kvm -cpu host)
+  else
+    warn "/dev/kvm is not usable; running without acceleration (slow)"
+    QEMU_CMD+=(-accel tcg -cpu max)
+  fi
+
+  if [[ ${CONF[FIRMWARE]} == uefi ]]; then
+    find_ovmf
+    [[ -n $OVMF_CODE ]] || die "UEFI firmware (OVMF) not found"
+    [[ -f $dir/OVMF_VARS.fd ]] || die "missing $dir/OVMF_VARS.fd"
+    QEMU_CMD+=(
+      -drive "if=pflash,format=raw,unit=0,readonly=on,file=$(qesc "$OVMF_CODE")"
+      -drive "if=pflash,format=raw,unit=1,file=$(qesc "$dir/OVMF_VARS.fd")"
+    )
+  fi
+
+  # Disk boots first. A blank disk has nothing to boot, so the firmware falls
+  # through to the CD-ROM; after installing, the disk boots without changes.
+  QEMU_CMD+=(
+    -drive "if=none,id=hd0,format=qcow2,discard=unmap,file=$(qesc "$dir/disk.qcow2")"
+    -device "virtio-blk-pci,drive=hd0,bootindex=0"
+  )
+  if [[ -n ${CONF[ISO]:-} ]]; then
+    if [[ -r ${CONF[ISO]} ]]; then
+      QEMU_CMD+=(
+        -drive "if=none,id=cd0,media=cdrom,readonly=on,format=raw,file=$(qesc "${CONF[ISO]}")"
+        -device "ide-cd,drive=cd0,bootindex=1"
+      )
+    else
+      warn "ISO not found, starting without it: ${CONF[ISO]}"
+    fi
+  fi
+
+  QEMU_CMD+=(
+    -netdev "$(netdev_spec)"
+    -device "virtio-net-pci,netdev=net0,mac=${CONF[MAC]}"
+    -device virtio-rng-pci
+    -device qemu-xhci -device usb-tablet
+    # Shared folder: <vm>/shared, mount tag "host" (9p).
+    -virtfs "local,path=$(qesc "$dir/shared"),mount_tag=host,security_model=none,id=shared"
+    -device virtio-serial-pci
+    -monitor "unix:$(qesc "$dir/mon.sock"),server=on,wait=off"
+    -serial "unix:$(qesc "$dir/serial.sock"),server=on,wait=off"
+    -pidfile "$dir/qemu.pid"
+  )
+  # 3D acceleration (virgl): the guest's OpenGL runs on the host GPU. Needs a display
+  # with GL and an accessible render node; otherwise the VM starts without it.
+  local node=""
+  QVM_GL_ACTIVE=0
+  if [[ ${CONF[GL]:-off} == on ]]; then
+    if [[ $display == none ]]; then
+      warn "3D acceleration needs a display; starting without it"
+    elif ! node=$(render_node); then
+      warn "no accessible GPU render node (/dev/dri/renderD*); starting without 3D acceleration"
+    else
+      QVM_GL_ACTIVE=1
+    fi
+  fi
+  if ((QVM_GL_ACTIVE)); then
+    QEMU_CMD+=(-device virtio-vga-gl)
+  else
+    QEMU_CMD+=(-vga virtio)
+  fi
+
+  # Display and guest agent channel (the guest's spice-vdagent: clipboard, resizing).
+  if [[ $display == spice* ]]; then
+    local spice_opts
+    spice_opts="unix=on,addr=$(qesc "$dir/spice.sock"),disable-ticketing=on"
+    if ((QVM_GL_ACTIVE)); then spice_opts+=",gl=on,rendernode=$(qesc "$node")"; fi
+    QEMU_CMD+=(
+      -display none
+      -spice "$spice_opts"
+      -chardev "spicevmc,id=vdagent,name=vdagent"
+    )
+  else
+    local display_opts=$display
+    if ((QVM_GL_ACTIVE)); then display_opts+=",gl=on"; fi
+    QEMU_CMD+=(
+      -display "$display_opts"
+      -chardev "qemu-vdagent,id=vdagent,name=vdagent,clipboard=on,mouse=off"
+    )
+  fi
+  QEMU_CMD+=(-device "virtserialport,chardev=vdagent,name=com.redhat.spice.0")
+
+  local usb_opts=()
+  mapfile -t usb_opts < <(usb_args)
+  QEMU_CMD+=("${usb_opts[@]}")
+}
+
+# open_viewer <name>: a remote-viewer window on the running VM's SPICE display.
+# Closing it leaves the VM running; it closes by itself when the VM stops.
+open_viewer() {
+  local name=$1 dir sock i
+  dir=$(vm_dir "$name")
+  sock=$dir/spice.sock
+  command -v remote-viewer >/dev/null ||
+    die "remote-viewer is not installed (Debian/Ubuntu: sudo apt install virt-viewer)"
+  [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] || die "no graphical session to open a window in"
+  for ((i = 0; i < 50; i++)); do
+    [[ -S $sock ]] && break
+    sleep 0.1
+  done
+  [[ -S $sock ]] || die "'$name' has no SPICE display (it runs in QEMU's own window or without a display)"
+  setsid remote-viewer --title "$name (qvm)" "spice+unix://$sock" >>"$dir/viewer.log" 2>&1 </dev/null &
+}
+
+cmd_view() {
+  (($# == 1)) || die "usage: qvm view <name>"
+  require_vm "$1"
+  is_running "$1" || die "'$1' is not running; start it with: qvm start $1"
+  open_viewer "$1"
+  say "Opened a viewer for '$1'. Closing it leaves the VM running."
+}
+
+cmd_start() {
+  local name="" mode=gui
+  while (($#)); do
+    case $1 in
+      --headless) mode=headless ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for start: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1 ;;
+    esac
+    shift
+  done
+  require_vm "$name"
+  need "$QVM_QEMU"
+  load_conf "$name"
+
+  local dir pid
+  dir=$(vm_dir "$name")
+  if pid=$(vm_pid "$name"); then die "'$name' is already running (pid $pid)"; fi
+  [[ -f $dir/disk.qcow2 ]] || die "missing disk: $dir/disk.qcow2"
+
+  mkdir -p -- "$dir/shared"
+  # QEMU starts silently without a USB device it cannot open: say so here.
+  local dev devs=()
+  read -ra devs <<<"${CONF[USB]:-}"
+  for dev in "${devs[@]}"; do
+    if [[ $(usb_state "$dev") == no-access ]]; then
+      warn "USB $dev ($(usb_name "$dev")): no access, the VM will not get it. Fix: qvm usb $name attach $dev"
+    fi
+  done
+
+  local display
+  display=$(pick_display "$mode")
+  build_qemu_cmd "$name" "$display"
+
+  rm -f -- "$dir/mon.sock" "$dir/serial.sock" "$dir/spice.sock" "$dir/qemu.pid"
+  local log=$dir/qemu.log
+  {
+    printf '\n=== %s start\n' "$(date -Iseconds)"
+    printf '%q ' "${QEMU_CMD[@]}"
+    printf '\n'
+  } >>"$log"
+  local log_offset
+  log_offset=$(stat -c %s -- "$log")
+
+  # New session: QEMU keeps running after this terminal closes.
+  setsid "${QEMU_CMD[@]}" >>"$log" 2>&1 </dev/null &
+  local launcher=$!
+
+  # Wait until QEMU has set up its monitor socket (or exited), then make sure it
+  # survives the rest of its start-up (e.g. port forwarding errors come after that).
+  local i
+  for ((i = 0; i < 50; i++)); do
+    [[ -S $dir/mon.sock ]] && break
+    kill -0 "$launcher" 2>/dev/null || break
+    sleep 0.1
+  done
+  sleep 1
+  if ! pid=$(vm_pid "$name"); then
+    printf 'qvm: error: QEMU did not start (full log: %s):\n' "$log" >&2
+    # Only what QEMU wrote during this start, not the logged command line.
+    tail -c +$((log_offset + 1)) -- "$log" | tail -n 10 | sed 's/^/  /' >&2
+    exit 1
+  fi
+
+  case $display in
+    spice-view)
+      open_viewer "$name"
+      say "Started '$name' (pid $pid) in a viewer window."
+      say "  View: qvm view $name   (closing the viewer leaves the VM running)" ;;
+    spice)
+      say "Started '$name' (pid $pid) without a window."
+      say "  View: qvm view $name   (opens a window)" ;;
+    none) say "Started '$name' (pid $pid) without a display." ;;
+    *)    say "Started '$name' (pid $pid) in QEMU's $display window (closing it stops the VM)." ;;
+  esac
+  if ((QVM_GL_ACTIVE)); then say "  3D:   on (virgl, using the host GPU)"; fi
+  say "  SSH:  qvm ssh [user@]$name   (once the guest runs an SSH server)"
+  local fw fws=()
+  read -ra fws <<<"${CONF[FORWARDS]:-}"
+  for fw in "${fws[@]}"; do say "  Port: $(fw_desc "$fw")"; done
+  for dev in "${devs[@]}"; do
+    say "  USB:  $dev $(usb_name "$dev") ($(usb_state_desc "$(usb_state "$dev")"))"
+  done
+  say "  Files: $dir/shared  (guest: sudo mount -t 9p -o trans=virtio,version=9p2000.L host /mnt/host)"
+  say "  Stop: qvm stop $name"
+}
+
+# monitor <name> <command>: send one command to the VM's QEMU monitor.
+# Time-limited: a QEMU that stopped answering must not hang qvm.
+monitor() {
+  need socat
+  printf '%s\n' "$2" |
+    timeout 5 socat - "UNIX-CONNECT:$(vm_dir "$1")/mon.sock" >/dev/null
+}
+
+# wait_stopped <name> <seconds>: succeeds as soon as the VM is no longer running
+wait_stopped() {
+  local i
+  for ((i = 0; i < $2 * 2; i++)); do
+    is_running "$1" || return 0
+    sleep 0.5
+  done
+  ! is_running "$1"
+}
+
+# force_stop <name> <pid>: quit via the monitor, then SIGTERM, then SIGKILL,
+# each given 5 seconds. A QEMU stuck while shutting down ignores the first two.
+force_stop() {
+  local name=$1 pid=$2
+  if command -v socat >/dev/null && monitor "$name" quit 2>/dev/null &&
+    wait_stopped "$name" 5; then
+    return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || true
+  wait_stopped "$name" 5 && return 0
+  warn "QEMU is not responding; killing it (like pulling the power cord)"
+  kill -KILL "$pid" 2>/dev/null || true
+  wait_stopped "$name" 5
+}
+
+cmd_stop() {
+  local name="" force=0 timeout=60
+  while (($#)); do
+    case $1 in
+      --force) force=1 ;;
+      --timeout)
+        (($# >= 2)) || die "--timeout needs a value"
+        [[ $2 =~ ^[0-9]+$ ]] || die "--timeout must be seconds"
+        timeout=$2; shift ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for stop: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1 ;;
+    esac
+    shift
+  done
+  require_vm "$name"
+
+  local pid
+  if ! pid=$(vm_pid "$name"); then say "'$name' is not running."; return; fi
+
+  if ((force)); then
+    force_stop "$name" "$pid" || die "could not stop '$name' (pid $pid)"
+    say "'$name' stopped."
+    return
+  fi
+
+  monitor "$name" system_powerdown ||
+    die "the QEMU monitor of '$name' did not answer. Force it with: qvm stop $name --force"
+  say "Asked '$name' to shut down; waiting up to ${timeout}s..."
+  if wait_stopped "$name" "$timeout"; then
+    say "'$name' stopped."
+    return
+  fi
+  die "'$name' is still running. Force it with: qvm stop $name --force"
+}
+
+# ----------------------------------------------------------------------------
+# access
+# ----------------------------------------------------------------------------
+
+cmd_console() {
+  (($# == 1)) || die "usage: qvm console <name>"
+  local name=$1 dir saved
+  require_vm "$name"
+  need socat
+  is_running "$name" || die "'$name' is not running; start it with: qvm start $name"
+  [[ -t 0 && -t 1 ]] || die "console needs a terminal"
+  dir=$(vm_dir "$name")
+
+  say "Serial console of '$name'. Leave with Ctrl-]. If nothing shows, press Enter."
+  say "(Works when the guest sends its console to the serial port: kernel option console=ttyS0.)"
+  saved=$(stty -g)
+  socat -,raw,echo=0,escape=0x1d "UNIX-CONNECT:$dir/serial.sock" || true
+  stty "$saved"
+  printf '\n'
+  say "Left the console of '$name'."
+}
+
+# ssh [user@]<name> [command...]
+cmd_ssh() {
+  (($# >= 1)) || die "usage: qvm ssh [user@]<name> [command...]"
+  local target=$1 name user="" dir
+  shift
+  if [[ $target == -* ]]; then
+    die "qvm ssh takes no ssh options; for those run ssh yourself: ssh -p <port> ... 127.0.0.1 (port: qvm info <name>)"
+  fi
+  name=${target##*@}
+  if [[ $target == *@* ]]; then user=${target%@*}; fi
+  require_vm "$name"
+  need ssh
+  load_conf "$name"
+  is_running "$name" || die "'$name' is not running; start it with: qvm start $name"
+  user=${user:-${CONF[SSH_USER]:-}}
+  dir=$(vm_dir "$name")
+
+  # Host keys live in the VM folder: accepted on first use, gone when the VM is deleted,
+  # so a new VM on the same port never trips over an old key.
+  exec ssh -p "${CONF[SSH_PORT]}" \
+    -o "UserKnownHostsFile=$dir/known_hosts" \
+    -o StrictHostKeyChecking=accept-new \
+    "${user:+$user@}127.0.0.1" "$@"
+}
+
+# ----------------------------------------------------------------------------
+# manage
+# ----------------------------------------------------------------------------
+
+# vm_names: prints the names of all VMs (folders in QVM_HOME with a vm.conf), sorted
+vm_names() {
+  local f n
+  for f in "$QVM_HOME"/*/vm.conf; do
+    [[ -f $f ]] || continue
+    n=${f%/vm.conf}
+    n=${n##*/}
+    if name_ok "$n"; then printf '%s\n' "$n"; fi
+  done
+}
+
+fmt_ram() {  # fmt_ram <MB>
+  if (($1 % 1024 == 0)); then printf '%d GB' $(($1 / 1024)); else printf '%d MB' "$1"; fi
+}
+
+# disk_used <file>: space the file takes on the host, e.g. 487M
+disk_used() { du -h -- "$1" 2>/dev/null | cut -f1; }
+
+# display_of <pid>: how the running VM is shown, from its QEMU command line
+display_of() {
+  local args i display=""
+  mapfile -d '' args <"/proc/$1/cmdline" 2>/dev/null || { printf unknown; return; }
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case ${args[i]} in
+      -spice) printf 'SPICE, qvm view'; return ;;
+      -display) display=${args[i + 1]:-} ;;
+    esac
+  done
+  if [[ $display == none ]]; then printf headless; else printf 'QEMU window'; fi
+}
+
+uptime_of() { ps -o etime= -p "$1" | tr -d ' '; }
+
+cmd_list() {
+  (($# == 0)) || die "list takes no arguments"
+  local names=() n w=4
+  mapfile -t names < <(vm_names)
+  if ((${#names[@]} == 0)); then
+    say "No VMs in $QVM_HOME. Create one with: qvm create"
+    return
+  fi
+  for n in "${names[@]}"; do
+    if ((${#n} > w)); then w=${#n}; fi
+  done
+
+  local fmt="%-${w}s  %-8s %4s %7s %12s %6s  %s\n"
+  # shellcheck disable=SC2059  # the format is built above
+  printf "$fmt" NAME STATE CPUS RAM "DISK" SSH FIRMWARE
+  for n in "${names[@]}"; do
+    # A subshell per VM: a broken vm.conf only affects its own row.
+    # shellcheck disable=SC2059
+    (
+      load_conf "$n" 2>/dev/null
+      local dir state=stopped used
+      dir=$(vm_dir "$n")
+      is_running "$n" && state=running
+      used=$(disk_used "$dir/disk.qcow2")
+      printf "$fmt" "$n" "$state" "${CONF[CPUS]}" "$(fmt_ram "${CONF[RAM_MB]}")" \
+        "${used:-missing}/${CONF[DISK_GB]}G" "${CONF[SSH_PORT]}" "${CONF[FIRMWARE]}"
+    ) || printf "%-${w}s  (vm.conf has errors; see: qvm info %s)\n" "$n" "$n"
+  done
+}
+
+# status <name>: one line; exit status 0 when running, 1 when stopped (for scripts)
+cmd_status() {
+  (($# == 1)) || die "usage: qvm status <name>"
+  local name=$1 pid
+  require_vm "$name"
+  load_conf "$name"
+  if pid=$(vm_pid "$name"); then
+    say "$name: running (pid $pid, up $(uptime_of "$pid"), $(display_of "$pid")), SSH on localhost:${CONF[SSH_PORT]}"
+    return 0
+  fi
+  say "$name: stopped"
+  return 1
+}
+
+# forwards_summary: the extra forwards of the loaded VM on one line
+forwards_summary() {
+  local fw fws=() line=""
+  read -ra fws <<<"${CONF[FORWARDS]:-}"
+  for fw in "${fws[@]}"; do line+="${line:+, }$(fw_desc "$fw")"; done
+  printf '%s' "${line:-none}"
+}
+
+cmd_info() {
+  (($# == 1)) || die "usage: qvm info <name>"
+  local name=$1 dir pid state iso vsize
+  require_vm "$name"
+  load_conf "$name"
+  dir=$(vm_dir "$name")
+
+  if pid=$(vm_pid "$name"); then
+    state="running (pid $pid, up $(uptime_of "$pid"), $(display_of "$pid"))"
+  else
+    state=stopped
+  fi
+  iso=${CONF[ISO]:-none}
+  [[ $iso == none || -r $iso ]] || iso+=" (missing)"
+  vsize=$(qemu-img info -U -- "$dir/disk.qcow2" 2>/dev/null |
+    sed -n 's/^virtual size: \(.*\) (.*/\1/p')
+
+  printf '  %-10s %s\n' \
+    Name "$name" \
+    State "$state" \
+    CPUs "${CONF[CPUS]}" \
+    RAM "$(fmt_ram "${CONF[RAM_MB]}")" \
+    Disk "${vsize:-? (cannot read disk.qcow2)}, $(disk_used "$dir/disk.qcow2") used on the host" \
+    Firmware "${CONF[FIRMWARE]}" \
+    ISO "$iso" \
+    Network "NAT, MAC ${CONF[MAC]}" \
+    SSH "qvm ssh $name  (port ${CONF[SSH_PORT]}, user ${CONF[SSH_USER]:-ssh default})" \
+    3D "${CONF[GL]:-off}  (qvm edit $name --3d on|off)" \
+    Forwards "$(forwards_summary)" \
+    USB "${CONF[USB]:-none}  (qvm usb $name)" \
+    Shared "$dir/shared  (guest: sudo mount -t 9p -o trans=virtio,version=9p2000.L host /mnt/host)" \
+    Snapshots "$(snapshot_rows "$name" | wc -l)  (qvm snapshot $name list)" \
+    Created "${CONF[CREATED]:-unknown}" \
+    Folder "$dir" \
+    Log "$dir/qemu.log"
+}
+
+cmd_delete() {
+  local name="" yes=0
+  while (($#)); do
+    case $1 in
+      --yes|-y) yes=1 ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for delete: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1 ;;
+    esac
+    shift
+  done
+  require_vm "$name"
+
+  local dir pid iso reply
+  dir=$(vm_dir "$name")
+  if pid=$(vm_pid "$name"); then
+    die "'$name' is running (pid $pid); stop it first: qvm stop $name"
+  fi
+
+  say "This deletes VM '$name': everything in $dir ($(du -sh -- "$dir" | cut -f1)),"
+  say "including its disk. This cannot be undone."
+  local shared_files=0
+  if [[ -d $dir/shared ]]; then shared_files=$(find "$dir/shared" -mindepth 1 | wc -l); fi
+  if ((shared_files)); then
+    say "Its shared folder is NOT empty: $shared_files files/folders in $dir/shared are deleted too."
+  fi
+  # Read without load_conf, so a VM with a broken vm.conf can still be deleted.
+  iso=$(sed -n 's/^ISO=//p' "$dir/vm.conf" | head -n 1)
+  [[ -z $iso ]] || say "The ISO it uses is not deleted: $iso"
+
+  if ((!yes)); then
+    interactive || die "pass --yes to delete without a prompt"
+    read -r -p "Type the VM name to confirm: " reply || die "input closed"
+    if [[ $reply != "$name" ]]; then
+      say "Not deleted."
+      return
+    fi
+  fi
+  rm -rf -- "$dir"
+  say "Deleted '$name'."
+}
+
+cmd_eject() {
+  (($# == 1)) || die "usage: qvm eject <name>"
+  local name=$1 iso
+  require_vm "$name"
+  load_conf "$name"
+  iso=${CONF[ISO]:-}
+  if [[ -z $iso ]]; then
+    say "'$name' has no ISO."
+    return
+  fi
+  CONF[ISO]=""
+  save_conf "$name"
+  if is_running "$name"; then
+    if monitor "$name" "eject -f cd0" 2>/dev/null; then
+      say "Ejected $iso from '$name' (running) and from its config."
+    else
+      warn "could not eject it from the running VM; it is gone after the VM stops"
+    fi
+  else
+    say "Removed $iso from '$name'; it starts without it."
+  fi
+}
+
+check_iso_or_none() {
+  local v=$1
+  [[ $v == none ]] && return 0
+  check_iso "$v" || return 1
+  if [[ ${v,,} != *.iso ]]; then bad "expected an .iso file, or none"; return 1; fi
+}
+
+check_onoff() {
+  [[ $1 == on || $1 == off ]] && return 0
+  bad "answer on or off"
+  return 1
+}
+
+check_ssh_user() {
+  [[ $1 == none || $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$ ]] && return 0
+  bad "enter a user name, or none"
+  return 1
+}
+
+# check_vm_port <name> <port>: the VM's current port, or one no other VM or program uses
+check_vm_port() {
+  [[ $2 == "${CONF[SSH_PORT]}" ]] && return 0
+  check_port "$2"
+}
+
+cmd_edit() {
+  local name="" cpus="" ram="" disk="" iso="" port="" user="" gl="" yes=0 given=0
+  while (($#)); do
+    case $1 in
+      --*=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+    esac
+    case $1 in
+      --cpus|--ram|--disk|--iso|--ssh-port|--ssh-user|--3d)
+        (($# >= 2)) || die "$1 needs a value"
+        case $1 in
+          --cpus) cpus=$2 ;; --ram) ram=$2 ;; --disk) disk=$2 ;; --iso) iso=$2 ;;
+          --ssh-port) port=$2 ;; --ssh-user) user=$2 ;; --3d) gl=$2 ;;
+        esac
+        given=1
+        shift 2 ;;
+      --yes|-y) yes=1; shift ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for edit: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1; shift ;;
+    esac
+  done
+  require_vm "$name"
+  load_conf "$name"
+  if is_running "$name"; then
+    die "'$name' is running; stop it first (qvm stop $name). To drop the ISO now: qvm eject $name"
+  fi
+
+  local dir cur_ram_gb cur_disk_gb cur_iso=${CONF[ISO]:-none} cur_user=${CONF[SSH_USER]:-none}
+  local cur_gl=${CONF[GL]:-off}
+  dir=$(vm_dir "$name")
+  cur_ram_gb=$((CONF[RAM_MB] / 1024))
+  ((cur_ram_gb >= 1)) || cur_ram_gb=1
+  image_info "$dir/disk.qcow2" || die "cannot read $dir/disk.qcow2: $IMG_ERROR"
+  cur_disk_gb=$(((IMG_VSIZE + 1073741823) / 1073741824))
+
+  if ((given)); then
+    # Only the given options change; the others keep their current values.
+    cpus=${cpus:-${CONF[CPUS]}} ram=${ram:-$cur_ram_gb} disk=${disk:-$cur_disk_gb}
+    iso=${iso:-$cur_iso} port=${port:-${CONF[SSH_PORT]}} user=${user:-$cur_user} gl=${gl:-$cur_gl}
+  else
+    interactive || die "nothing to change; give options such as --cpus (see: qvm help)"
+    say "Edit '$name' (press Enter to keep the [current] value)."
+  fi
+  resolve cpus "CPUs (host has $(host_cpus))" "${CONF[CPUS]}" check_int 1 "$(host_cpus)"
+  resolve ram "RAM in GB (host has $(host_ram_gb))" "$cur_ram_gb" check_ram
+  resolve disk "Disk size in GB (can only grow)" "$cur_disk_gb" check_disk_grow "$cur_disk_gb"
+  resolve iso "ISO (path, or none)" "$cur_iso" check_iso_or_none
+  resolve port "SSH port" "${CONF[SSH_PORT]}" check_vm_port "$name"
+  resolve user "SSH user for qvm ssh (none = ssh's default)" "$cur_user" check_ssh_user
+  resolve gl "3D acceleration (on/off)" "$cur_gl" check_onoff
+  [[ $iso == none ]] || iso=$(realpath -- "$iso")
+
+  # Keep a RAM size that is not whole GB (edited by hand) unless it was changed.
+  local ram_mb=$((ram * 1024))
+  if ((ram == cur_ram_gb && CONF[RAM_MB] % 1024)); then ram_mb=${CONF[RAM_MB]}; fi
+
+  local changes=()
+  [[ $cpus == "${CONF[CPUS]}" ]] || changes+=("CPUs      ${CONF[CPUS]} -> $cpus")
+  ((ram_mb == CONF[RAM_MB])) || changes+=("RAM       $(fmt_ram "${CONF[RAM_MB]}") -> $(fmt_ram "$ram_mb")")
+  ((disk == cur_disk_gb)) || changes+=("Disk      $cur_disk_gb GB -> $disk GB")
+  [[ $iso == "$cur_iso" ]] || changes+=("ISO       $cur_iso -> $iso")
+  [[ $port == "${CONF[SSH_PORT]}" ]] || changes+=("SSH port  ${CONF[SSH_PORT]} -> $port")
+  [[ $user == "$cur_user" ]] || changes+=("SSH user  $cur_user -> $user")
+  [[ $gl == "$cur_gl" ]] || changes+=("3D        $cur_gl -> $gl")
+  if ((${#changes[@]} == 0)); then
+    say "Nothing changed."
+    return
+  fi
+
+  say ""
+  say "Changes to '$name':"
+  printf '  %s\n' "${changes[@]}"
+  if ((!yes)) && interactive && ! ask_yn "Apply?" y; then
+    say "Cancelled."
+    return
+  fi
+
+  if ((disk > cur_disk_gb)); then
+    qemu-img resize -q -f qcow2 -- "$dir/disk.qcow2" "${disk}G" ||
+      die "could not grow the disk; nothing was changed"
+  fi
+  CONF[CPUS]=$cpus
+  CONF[RAM_MB]=$ram_mb
+  CONF[DISK_GB]=$disk
+  CONF[SSH_PORT]=$port
+  CONF[ISO]=""
+  [[ $iso == none ]] || CONF[ISO]=$iso
+  CONF[SSH_USER]=""
+  [[ $user == none ]] || CONF[SSH_USER]=$user
+  CONF[GL]=$gl
+  save_conf "$name"
+  say "Updated '$name'."
+  if ((disk > cur_disk_gb)); then
+    say "Grow the partition and filesystem inside the guest to use the new disk space."
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# snapshots: internal qcow2 snapshots of the disk, plus a copy of the UEFI variables.
+# Changing them needs the VM to be stopped.
+# ----------------------------------------------------------------------------
+
+# snapshot_rows <name>: "TAG<tab>DATE TIME" per snapshot, oldest first.
+# Parsed from the right: a tag made outside qvm may contain spaces.
+snapshot_rows() {
+  qemu-img snapshot -U -l -- "$(vm_dir "$1")/disk.qcow2" 2>/dev/null |
+    awk 'NR > 2 && NF >= 8 {
+      tag = $2; for (i = 3; i <= NF - 6; i++) tag = tag " " $i
+      printf "%s\t%s %s\n", tag, $(NF - 3), $(NF - 2)
+    }'
+}
+
+has_snapshot() {  # has_snapshot <name> <tag>
+  snapshot_rows "$1" | cut -f1 | grep -qxF -- "$2"
+}
+
+check_tag() {
+  # All digits would be taken as a snapshot ID by qemu-img.
+  if [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && ! $1 =~ ^[0-9]+$ ]]; then return 0; fi
+  bad "snapshot names: up to 64 letters, digits, '.', '_' or '-', not only digits"
+  return 1
+}
+
+cmd_snapshot() {
+  local name="" action="" tag="" yes=0 args=()
+  while (($#)); do
+    case $1 in
+      --yes|-y) yes=1 ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for snapshot: $1" ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  ((${#args[@]} <= 3)) || die "usage: qvm snapshot <name> [list|create|revert|delete] [snapshot]"
+  name=${args[0]:-} action=${args[1]:-list} tag=${args[2]:-}
+  require_vm "$name"
+  need qemu-img
+
+  local dir disk
+  dir=$(vm_dir "$name")
+  disk=$dir/disk.qcow2
+
+  if [[ $action == list || $action == ls ]]; then
+    local rows
+    rows=$(snapshot_rows "$name")
+    if [[ -z $rows ]]; then
+      say "'$name' has no snapshots. Take one with: qvm snapshot $name create [name]"
+      return
+    fi
+    { printf 'SNAPSHOT\tTAKEN\n'; printf '%s\n' "$rows"; } | awk -F'\t' '
+      { tag[NR] = $1; taken[NR] = $2; if (length($1) > w) w = length($1) }
+      END { fmt = "%-" w "s  %s\n"; for (i = 1; i <= NR; i++) printf fmt, tag[i], taken[i] }'
+    return
+  fi
+
+  case $action in
+    create|revert|delete|rm) ;;
+    *) die "unknown snapshot action: $action (list, create, revert or delete)" ;;
+  esac
+  if is_running "$name"; then
+    die "'$name' is running; stop it first (qvm stop $name)"
+  fi
+
+  case $action in
+    create)
+      tag=${tag:-$(date +%Y%m%d-%H%M%S)}
+      check_tag "$tag" || die "invalid snapshot name: $tag"
+      if has_snapshot "$name" "$tag"; then die "'$name' already has a snapshot '$tag'"; fi
+      qemu-img snapshot -c "$tag" -- "$disk" || die "qemu-img could not create the snapshot"
+      if [[ -f $dir/OVMF_VARS.fd ]]; then
+        mkdir -p -- "$dir/snapshots"
+        cp -- "$dir/OVMF_VARS.fd" "$dir/snapshots/$tag.OVMF_VARS.fd"
+      fi
+      say "Took snapshot '$tag' of '$name'."
+      ;;
+
+    revert)
+      [[ -n $tag ]] || die "which snapshot? (qvm snapshot $name list)"
+      has_snapshot "$name" "$tag" || die "'$name' has no snapshot '$tag' (see: qvm snapshot $name list)"
+      say "This puts '$name' back to snapshot '$tag'. Changes made since then are lost;"
+      say "the snapshots themselves are kept."
+      if ((!yes)); then
+        interactive || die "pass --yes to revert without a prompt"
+        if ! ask_yn "Revert '$name' to '$tag'?" n; then say "Cancelled."; return; fi
+      fi
+      qemu-img snapshot -a "$tag" -- "$disk" || die "qemu-img could not revert to the snapshot"
+      if [[ -f $dir/snapshots/$tag.OVMF_VARS.fd ]]; then
+        cp -- "$dir/snapshots/$tag.OVMF_VARS.fd" "$dir/OVMF_VARS.fd"
+      fi
+      # The snapshot also restores the disk size it had then.
+      load_conf "$name"
+      if image_info "$disk"; then
+        CONF[DISK_GB]=$(((IMG_VSIZE + 1073741823) / 1073741824))
+        save_conf "$name"
+      fi
+      say "Reverted '$name' to snapshot '$tag'."
+      ;;
+
+    delete|rm)
+      [[ -n $tag ]] || die "which snapshot? (qvm snapshot $name list)"
+      has_snapshot "$name" "$tag" || die "'$name' has no snapshot '$tag' (see: qvm snapshot $name list)"
+      if ((!yes)); then
+        interactive || die "pass --yes to delete without a prompt"
+        if ! ask_yn "Delete snapshot '$tag' of '$name'?" n; then say "Cancelled."; return; fi
+      fi
+      qemu-img snapshot -d "$tag" -- "$disk" || die "qemu-img could not delete the snapshot"
+      rm -f -- "$dir/snapshots/$tag.OVMF_VARS.fd"
+      rmdir -- "$dir/snapshots" 2>/dev/null || true
+      say "Deleted snapshot '$tag' of '$name'."
+      ;;
+  esac
+}
+
+# ----------------------------------------------------------------------------
+# port forwards: extra host ports forwarded into the VM, besides SSH.
+# Stored in vm.conf as FORWARDS=proto:addr:hostport:guestport ... (space separated).
+# ----------------------------------------------------------------------------
+
+# fw_desc <entry>: e.g. "8080 -> 80 (tcp, localhost)"
+fw_desc() {
+  local proto addr hp gp where=localhost
+  IFS=: read -r proto addr hp gp <<<"$1"
+  [[ $addr == 0.0.0.0 ]] && where=LAN
+  printf '%s -> %s (%s, %s)' "$hp" "$gp" "$proto" "$where"
+}
+
+# monitor_out <name> <command>: like monitor, but prints QEMU's reply (no prompt, echo or
+# terminal codes). Fails only if the monitor could not be reached.
+monitor_out() {
+  local raw
+  need socat
+  raw=$(printf '%s\n' "$2" | timeout 5 socat - "UNIX-CONNECT:$(vm_dir "$1")/mon.sock") || return 1
+  printf '%s\n' "$raw" | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' |
+    grep -av '^(qemu)\|^QEMU .* monitor' || true
+}
+
+cmd_forward() {
+  local args=() lan=0
+  while (($#)); do
+    case $1 in
+      --lan) lan=1 ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for forward: $1" ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  ((${#args[@]} <= 3)) || die "usage: qvm forward <name> [list|add|remove] [forward]"
+  local name=${args[0]:-} action=${args[1]:-list} spec=${args[2]:-}
+  require_vm "$name"
+  load_conf "$name"
+
+  local fws=() fw proto addr hp gp
+  read -ra fws <<<"${CONF[FORWARDS]:-}"
+
+  case $action in
+    list|ls)
+      printf '%-6s %-6s %-5s %s\n' HOST GUEST PROTO "LISTENS ON"
+      printf '%-6s %-6s %-5s %s\n' "${CONF[SSH_PORT]}" 22 tcp "localhost (SSH)"
+      for fw in "${fws[@]}"; do
+        IFS=: read -r proto addr hp gp <<<"$fw"
+        if [[ $addr == 0.0.0.0 ]]; then addr="all interfaces (LAN)"; else addr=localhost; fi
+        printf '%-6s %-6s %-5s %s\n' "$hp" "$gp" "$proto" "$addr"
+      done
+      ;;
+
+    add)
+      [[ -n $spec ]] || die "usage: qvm forward $name add [tcp:|udp:]HOST:GUEST [--lan]"
+      [[ $spec =~ ^((tcp|udp):)?([0-9]+):([0-9]+)$ ]] ||
+        die "write a forward as HOST:GUEST, e.g. 8080:80 or udp:5353:53"
+      proto=${BASH_REMATCH[2]:-tcp} hp=${BASH_REMATCH[3]} gp=${BASH_REMATCH[4]}
+      check_int 1024 65535 "$hp" 2>/dev/null ||
+        die "host port must be 1024-65535 (lower ports need root)"
+      check_int 1 65535 "$gp" 2>/dev/null || die "guest port must be 1-65535"
+      if port_in_use "$hp"; then
+        die "host port $hp is already used (by a VM or another program)"
+      fi
+      addr=127.0.0.1
+      if ((lan)); then addr=0.0.0.0; fi
+      fw=$proto:$addr:$hp:$gp
+
+      # A running VM gets the forward at once; only saved if QEMU accepted it.
+      if is_running "$name"; then
+        local out
+        out=$(monitor_out "$name" "hostfwd_add net0 $proto:$addr:$hp-:$gp") ||
+          die "could not reach the QEMU monitor of '$name'"
+        [[ -z $out ]] || die "QEMU could not add the forward: $out"
+      fi
+      fws+=("$fw")
+      CONF[FORWARDS]=${fws[*]}
+      save_conf "$name"
+      say "Forwarding $(fw_desc "$fw")$(is_running "$name" && printf ', active now')."
+      if ((lan)); then say "Other machines on your network can reach port $hp."; fi
+      ;;
+
+    remove|rm)
+      [[ -n $spec ]] || die "usage: qvm forward $name remove [tcp:|udp:]HOST"
+      [[ $spec =~ ^((tcp|udp):)?([0-9]+)$ ]] || die "give the host port, e.g. 8080 or udp:5353"
+      local want_proto=${BASH_REMATCH[2]:-tcp} want_hp=${BASH_REMATCH[3]} found="" kept=()
+      for fw in "${fws[@]}"; do
+        IFS=: read -r proto addr hp gp <<<"$fw"
+        if [[ -z $found && $proto == "$want_proto" && $hp == "$want_hp" ]]; then
+          found=$fw
+        else
+          kept+=("$fw")
+        fi
+      done
+      [[ -n $found ]] || die "'$name' has no $want_proto forward from host port $want_hp (see: qvm forward $name)"
+      CONF[FORWARDS]=${kept[*]}
+      save_conf "$name"
+      if is_running "$name"; then
+        IFS=: read -r proto addr hp gp <<<"$found"
+        local out
+        out=$(monitor_out "$name" "hostfwd_remove net0 $proto:$addr:$hp") || out="monitor not reachable"
+        [[ $out == *removed* ]] ||
+          warn "could not remove it from the running VM ($out); it stops when the VM stops"
+      fi
+      say "Removed forward $(fw_desc "$found")."
+      ;;
+
+    *) die "unknown forward action: $action (list, add or remove)" ;;
+  esac
+}
+
+# ----------------------------------------------------------------------------
+# USB passthrough: host USB devices handed to a VM, matched by vendor:product.
+# Stored in vm.conf as USB=vvvv:pppp ... (space separated).
+# QEMU runs as the user, so the device node must be writable: a udev rule grants that.
+# ----------------------------------------------------------------------------
+QVM_UDEV_RULES=/etc/udev/rules.d/70-qvm-usb.rules
+
+usb_id_ok() { [[ $1 =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]]; }
+
+# usb_sysfs <vid:pid>: prints the sysfs folder of the first matching plugged-in device
+usb_sysfs() {
+  local d v p
+  for d in /sys/bus/usb/devices/*; do
+    [[ -r $d/idVendor && -r $d/idProduct ]] || continue
+    read -r v <"$d/idVendor"
+    read -r p <"$d/idProduct"
+    if [[ $v:$p == "$1" ]]; then printf '%s' "$d"; return 0; fi
+  done
+  return 1
+}
+
+# usb_node <sysfs folder>: the /dev/bus/usb/BBB/DDD file QEMU opens
+usb_node() {
+  local bus dev
+  read -r bus <"$1/busnum"
+  read -r dev <"$1/devnum"
+  printf '/dev/bus/usb/%03d/%03d' "$((10#$bus))" "$((10#$dev))"
+}
+
+# usb_name <vid:pid>: a readable name, from the USB ID database (lsusb) or the device itself
+usb_name() {
+  local name="" d
+  if command -v lsusb >/dev/null; then
+    name=$(lsusb -d "$1" 2>/dev/null | head -n 1 | sed 's/^.*ID [0-9a-f]*:[0-9a-f]* *//')
+  fi
+  if [[ -z $name ]] && d=$(usb_sysfs "$1"); then
+    name="$(cat "$d/manufacturer" 2>/dev/null) $(cat "$d/product" 2>/dev/null)"
+    name=${name# }
+  fi
+  printf '%s' "${name:-unknown device}"
+}
+
+# usb_state <vid:pid>: ready | no-access | unplugged
+usb_state() {
+  local d node
+  d=$(usb_sysfs "$1") || { printf unplugged; return; }
+  node=$(usb_node "$d")
+  if [[ -r $node && -w $node ]]; then printf ready; else printf no-access; fi
+}
+
+usb_state_desc() {
+  case $1 in
+    ready) printf 'plugged in, accessible' ;;
+    no-access) printf 'plugged in, NO ACCESS' ;;
+    unplugged) printf 'not plugged in (connects when plugged in)' ;;
+  esac
+}
+
+udev_rule() {
+  printf 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="%s", ATTR{idProduct}=="%s", MODE="0660", TAG+="uaccess"' \
+    "${1%:*}" "${1#*:}"
+}
+
+# grant_usb_access <vid:pid>: explains the udev rule and offers to install it with sudo.
+# Succeeds once the device is accessible.
+grant_usb_access() {
+  local id=$1 rule
+  rule=$(udev_rule "$id")
+  say "QEMU runs as you, but this device can only be opened by root. A udev rule gives"
+  say "your login session access to $id whenever it is plugged in:"
+  say "  $rule"
+  say "  (file: $QVM_UDEV_RULES)"
+  local manual="echo '$rule' | sudo tee -a $QVM_UDEV_RULES
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=${id%:*} --attr-match=idProduct=${id#*:}"
+  if ! interactive || ! ask_yn "Install it with sudo?" n; then
+    say "To install it yourself:"
+    say "  $manual"
+    return 1
+  fi
+  need sudo
+  if ! grep -qxF -- "$rule" "$QVM_UDEV_RULES" 2>/dev/null; then
+    printf '%s\n' "$rule" | sudo tee -a "$QVM_UDEV_RULES" >/dev/null || return 1
+  fi
+  sudo udevadm control --reload-rules || return 1
+  sudo udevadm trigger --subsystem-match=usb \
+    --attr-match="idVendor=${id%:*}" --attr-match="idProduct=${id#*:}" || return 1
+  udevadm settle --timeout=5 2>/dev/null || sleep 1
+  if [[ $(usb_state "$id") == ready ]]; then
+    say "Access granted."
+    return 0
+  fi
+  warn "the rule is installed but the device is still not accessible; unplug it and plug it back in"
+  return 1
+}
+
+# choose_host_usb <var>: numbered menu of plugged-in USB devices (hubs left out)
+choose_host_usb() {
+  local -n _usb=$1
+  local d v p ids=() dev_id i reply
+  for d in /sys/bus/usb/devices/*; do
+    [[ -r $d/idVendor && -r $d/idProduct ]] || continue
+    [[ $(cat "$d/bDeviceClass" 2>/dev/null) == 09 ]] && continue
+    read -r v <"$d/idVendor"
+    read -r p <"$d/idProduct"
+    ids+=("$v:$p")
+  done
+  ((${#ids[@]})) || die "no USB devices are plugged in (hubs not counted)"
+  say "USB devices on this machine:"
+  for i in "${!ids[@]}"; do
+    dev_id=${ids[i]}
+    printf '  %d) %s  %s  [%s]\n' $((i + 1)) "$dev_id" "$(usb_name "$dev_id")" \
+      "$([[ $(usb_state "$dev_id") == ready ]] && echo accessible || echo 'needs access')"
+  done
+  while :; do
+    read -r -p "Device to pass through: " reply || die "input closed"
+    if [[ $reply =~ ^[1-9][0-9]*$ ]] && ((reply <= ${#ids[@]})); then
+      _usb=${ids[reply - 1]}
+      return
+    fi
+    bad "choose a number from the list"
+  done
+}
+
+cmd_usb() {
+  local args=()
+  while (($#)); do
+    case $1 in
+      -h|--help) usage; return ;;
+      -*) die "unknown option for usb: $1" ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  ((${#args[@]} <= 3)) || die "usage: qvm usb <name> [list|attach|detach] [vendor:product]"
+  local name=${args[0]:-} action=${args[1]:-list} id=${args[2]:-}
+  id=${id,,}
+  require_vm "$name"
+  load_conf "$name"
+  local devs=() dev
+  read -ra devs <<<"${CONF[USB]:-}"
+
+  case $action in
+    list|ls)
+      if ((${#devs[@]} == 0)); then
+        say "No USB devices are passed to '$name'. Add one with: qvm usb $name attach"
+        return
+      fi
+      local state
+      for dev in "${devs[@]}"; do
+        state=$(usb_state "$dev")
+        printf '  %s  %-45s %s\n' "$dev" "$(usb_name "$dev")" "$(usb_state_desc "$state")"
+        if [[ $state == no-access ]]; then say "             fix it with: qvm usb $name attach $dev"; fi
+      done
+      ;;
+
+    attach|add)
+      if [[ -z $id ]]; then
+        interactive || die "usage: qvm usb $name attach <vendor:product>"
+        choose_host_usb id
+      fi
+      usb_id_ok "$id" || die "give the device as vendor:product, e.g. 0bda:8812 (see: lsusb)"
+
+      local already=0 state
+      for dev in "${devs[@]}"; do [[ $dev == "$id" ]] && already=1; done
+      state=$(usb_state "$id")
+      if ((already)); then
+        # Attaching again is how a missing permission gets fixed.
+        if [[ $state == no-access ]]; then
+          grant_usb_access "$id" || die "'$name' still cannot use $id"
+          say "Restart '$name' for it to pick up the device."
+          return
+        fi
+        say "$id is already passed to '$name': $(usb_state_desc "$state")."
+        return
+      fi
+
+      local other f
+      for f in "$QVM_HOME"/*/vm.conf; do
+        [[ $f == "$(vm_dir "$name")/vm.conf" ]] && continue
+        if grep -q "^USB=.*\b$id\b" "$f" 2>/dev/null; then
+          other=${f%/vm.conf}
+          warn "$id is also passed to '${other##*/}'; only one running VM can have it"
+        fi
+      done
+
+      case $state in
+        no-access) grant_usb_access "$id" || die "not attached: '$name' could not open $id" ;;
+        unplugged) warn "$id is not plugged in; the VM gets it as soon as it is" ;;
+      esac
+
+      if is_running "$name"; then
+        local out
+        out=$(monitor_out "$name" "device_add usb-host,vendorid=0x${id%:*},productid=0x${id#*:},id=usb-${id/:/-}") ||
+          die "could not reach the QEMU monitor of '$name'"
+        [[ -z $out ]] || die "QEMU could not attach it: $out"
+      fi
+      devs+=("$id")
+      CONF[USB]=${devs[*]}
+      save_conf "$name"
+      local when=" from its next start"
+      if is_running "$name"; then when=", now"; fi
+      say "Passed $id ($(usb_name "$id")) to '$name'$when."
+      say "While '$name' runs, the host cannot use this device."
+      ;;
+
+    detach|remove|rm)
+      [[ -n $id ]] || die "usage: qvm usb $name detach <vendor:product>"
+      local kept=() found=0
+      for dev in "${devs[@]}"; do
+        if [[ $dev == "$id" ]]; then found=1; else kept+=("$dev"); fi
+      done
+      ((found)) || die "$id is not passed to '$name' (see: qvm usb $name)"
+      CONF[USB]=${kept[*]}
+      save_conf "$name"
+      if is_running "$name"; then
+        local out
+        out=$(monitor_out "$name" "device_del usb-${id/:/-}") || out="monitor not reachable"
+        [[ -z $out ]] || warn "could not detach it from the running VM ($out); it is released when the VM stops"
+      fi
+      say "Detached $id from '$name'; the host can use it again."
+      ;;
+
+    *) die "unknown usb action: $action (list, attach or detach)" ;;
+  esac
+}
+
+# ----------------------------------------------------------------------------
+# main
+# ----------------------------------------------------------------------------
+main() {
+  set -euo pipefail
+  ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3))) ||
+    die "bash 4.3 or newer is required"
+
+  local cmd=${1:-help}
+  (($#)) && shift
+  case $cmd in
+    create)  cmd_create "$@" ;;
+    start)   cmd_start "$@" ;;
+    stop)    cmd_stop "$@" ;;
+    status)  cmd_status "$@" ;;
+    list|ls) cmd_list "$@" ;;
+    info)    cmd_info "$@" ;;
+    delete|rm) cmd_delete "$@" ;;
+    edit)    cmd_edit "$@" ;;
+    eject)   cmd_eject "$@" ;;
+    console) cmd_console "$@" ;;
+    view)    cmd_view "$@" ;;
+    ssh)     cmd_ssh "$@" ;;
+    snapshot|snap) cmd_snapshot "$@" ;;
+    forward|fwd) cmd_forward "$@" ;;
+    usb)     cmd_usb "$@" ;;
+    help|-h|--help) usage ;;
+    version|--version) say "qvm $QVM_VERSION" ;;
+    *) die "unknown command: $cmd (see: qvm help)" ;;
+  esac
+}
+
+# Run only when executed, so the file can also be sourced (e.g. for testing).
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
