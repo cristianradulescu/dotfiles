@@ -99,16 +99,16 @@ vim.api.nvim_create_autocmd({ "BufEnter" }, {
 })
 
 -- ============================================================================
--- YankHighlight — briefly flash yanked text
+-- YankHighlight — briefly flash yanked and pasted text
 -- Uses Neovim's built-in highlight helper; no extra dependencies needed.
--- See `:help vim.hl.on_yank()`
+-- TextPutPost (put/paste) needs Neovim 0.13+. See `:help vim.hl.hl_op()`
 -- ============================================================================
 local highlight_group = vim.api.nvim_create_augroup("YankHighlight", { clear = true })
-vim.api.nvim_create_autocmd("TextYankPost", {
+vim.api.nvim_create_autocmd({ "TextYankPost", "TextPutPost" }, {
   group = highlight_group,
   pattern = "*",
   callback = function()
-    vim.hl.on_yank()
+    vim.hl.hl_op()
   end,
 })
 
@@ -161,20 +161,36 @@ vim.api.nvim_create_autocmd("BufReadPost", {
 -- opened in the same directory with no explicit file arguments.
 -- The saved items are controlled by vim.opt.sessionoptions in options.lua.
 -- ============================================================================
+--
+-- One-off instances skip sessions entirely (no restore, no save): a
+-- `nvim somefile` — e.g. zsh edit-command-line or `crontab -e` with
+-- EDITOR=nvim — must not overwrite the project's session with that single
+-- buffer.
+--
+-- :restart / ZR (Neovim 0.13+) saves its own session to a temp file,
+-- restarts Nvim with the same arguments *minus the files*, and restores
+-- that session itself (see `:help :restart`). Hence:
+--   - A restarted Nvim must not restore the project session as well. It
+--     can't rely on argc() for that, since the file arguments are gone.
+--   - The "one-off" flag must survive the restart. It is a capitalised
+--     global holding a Number, which :mksession saves because
+--     sessionoptions includes "globals" (a Lua boolean would not be saved).
+--   - `:restart!` (or ZR with a count) carries no session, so the flag can't
+--     be known: treat it as one-off so it can't clobber the project session.
 local session_group = vim.api.nvim_create_augroup("SimpleSession", { clear = true })
 
--- Captured once at startup: the argument list can change later (:args, :next).
-local started_with_files = vim.fn.argc(-1) > 0
+-- Decided once at startup: the argument list can change later (:args, :next).
+if vim.fn.argc(-1) > 0 or vim.v.startreason == "restart!" then
+  vim.g.SimpleSessionSkip = 1
+end
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
   group = session_group,
   desc = "Save session on exit",
   callback = function()
-    -- Only save sessions started without file arguments (the same condition
-    -- the restore below uses). Otherwise a one-off `nvim somefile` — e.g.
-    -- zsh edit-command-line or `crontab -e` with EDITOR=nvim — would
-    -- overwrite the project's session with that single buffer.
-    if started_with_files then
+    -- Read at exit time: after a :restart the flag comes back from the
+    -- restored session, which is sourced after startup.
+    if vim.g.SimpleSessionSkip == 1 then
       return
     end
 
@@ -197,10 +213,14 @@ vim.api.nvim_create_autocmd("VimEnter", {
   desc = "Restore session on start",
   nested = true, -- allow other autocmds (e.g. LSP attach) to fire during source
   callback = function()
-    local session_file = vim.fn.getcwd() .. "/.nvim/session.vim"
+    -- Not for one-off instances (files passed on the command line, e.g.
+    -- `nvim foo.lua`), nor after a :restart, which restores its own session.
+    if vim.g.SimpleSessionSkip == 1 or vim.v.startreason == "restart" then
+      return
+    end
 
-    -- Don't restore if files were passed on the command line (e.g. `nvim foo.lua`)
-    if vim.fn.argc() == 0 and vim.fn.filereadable(session_file) == 1 then
+    local session_file = vim.fn.getcwd() .. "/.nvim/session.vim"
+    if vim.fn.filereadable(session_file) == 1 then
       local ok, err = pcall(vim.cmd, "source " .. vim.fn.fnameescape(session_file))
       if not ok then
         vim.notify("Failed to load session: " .. tostring(err), vim.log.levels.WARN)
@@ -241,7 +261,7 @@ vim.api.nvim_create_autocmd("FileType", {
         vim.cmd("close")
         pcall(vim.api.nvim_buf_delete, event.buf, { force = true })
       end, {
-        buffer = event.buf,
+        buf = event.buf,
         silent = true,
         desc = "Quit buffer",
       })

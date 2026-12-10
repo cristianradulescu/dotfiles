@@ -1,27 +1,30 @@
 -- mini.nvim — collection of small, focused Neovim plugins
--- Only the four modules used here are loaded; the rest of mini.nvim is not
+-- Only the modules used here are loaded; the rest of mini.nvim is not
 -- installed.
 return {
-  {
-    -- mini.ai — extended text objects
-    -- Adds `around` and `inner` selections for brackets, quotes, function
-    -- arguments, and more. Examples: vaf (function), diq (inner quotes),
-    -- cia (change inner argument).
-    --
-    -- The "next" variants (an/in) are disabled: in visual mode Neovim 0.12
-    -- uses `an`/`in` for LSP incremental selection (textDocument/selectionRange),
-    -- expanding/shrinking the selection by syntax node. "last" (al/il) stays.
-    "nvim-mini/mini.ai",
-    version = "*",
-    config = function()
-      require("mini.ai").setup({
-        mappings = {
-          around_next = "",
-          inside_next = "",
-        },
-      })
-    end,
-  },
+  -- mini.ai — disabled, kept here to restore quickly if missed.
+  -- While enabled, its al/il ("around/inside last") shadow Neovim 0.13's
+  -- built-in al (whole buffer) and il (current line, trimmed).
+  -- {
+  --   -- mini.ai — extended text objects
+  --   -- Adds `around` and `inner` selections for brackets, quotes, function
+  --   -- arguments, and more. Examples: vaf (function), diq (inner quotes),
+  --   -- cia (change inner argument).
+  --   --
+  --   -- The "next" variants (an/in) are disabled: in visual mode Neovim uses
+  --   -- `an`/`in` to expand/shrink the selection by treesitter node (falling
+  --   -- back to LSP textDocument/selectionRange when there's no parser).
+  --   "nvim-mini/mini.ai",
+  --   version = "*",
+  --   config = function()
+  --     require("mini.ai").setup({
+  --       mappings = {
+  --         around_next = "",
+  --         inside_next = "",
+  --       },
+  --     })
+  --   end,
+  -- },
 
   {
     -- mini.surround — add, change, and delete surrounding characters

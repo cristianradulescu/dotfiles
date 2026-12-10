@@ -134,7 +134,7 @@ vim.api.nvim_create_autocmd("LspAttach", {
 
     vim.api.nvim_create_autocmd({ "CursorHold", "CursorHoldI" }, {
       group    = group,
-      buffer   = args.buf,
+      buf      = args.buf,
       desc     = "Highlight references to symbol under cursor",
       callback = function(ev)
         -- The server may have detached since this autocmd was created
@@ -146,7 +146,7 @@ vim.api.nvim_create_autocmd("LspAttach", {
 
     vim.api.nvim_create_autocmd("CursorMoved", {
       group    = group,
-      buffer   = args.buf,
+      buf      = args.buf,
       desc     = "Clear symbol highlight references",
       callback = function()
         vim.lsp.buf.clear_references()

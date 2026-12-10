@@ -91,7 +91,7 @@ local function open_floating_terminal()
   vim.fn.jobstart(vim.o.shell, { term = true })
 
   vim.api.nvim_create_autocmd("TermClose", {
-    buffer = buf,
+    buf = buf,
     once = true,
     callback = function()
       if vim.api.nvim_win_is_valid(win) then

@@ -58,28 +58,28 @@ return {
           local gs = require("gitsigns")
 
           -- Blame
-          vim.keymap.set("n", "<leader>gbf", gs.blame,                       { buffer = bufnr, desc = "Git blame file" })
-          vim.keymap.set("n", "<leader>gbl", gs.blame_line,                  { buffer = bufnr, desc = "Git blame line" })
-          vim.keymap.set("n", "<leader>gbh", gs.toggle_current_line_blame,   { buffer = bufnr, desc = "Git blame line hints" })
+          vim.keymap.set("n", "<leader>gbf", gs.blame,                       { buf = bufnr, desc = "Git blame file" })
+          vim.keymap.set("n", "<leader>gbl", gs.blame_line,                  { buf = bufnr, desc = "Git blame line" })
+          vim.keymap.set("n", "<leader>gbh", gs.toggle_current_line_blame,   { buf = bufnr, desc = "Git blame line hints" })
 
           -- Hunk operations
-          vim.keymap.set("n", "<leader>ghp", gs.preview_hunk,                { buffer = bufnr, desc = "Git hunk preview" })
-          vim.keymap.set("n", "<leader>ghr", gs.reset_hunk,                  { buffer = bufnr, desc = "Git hunk reset" })
-          vim.keymap.set("n", "<leader>ghR", gs.reset_buffer,                { buffer = bufnr, desc = "Git buffer reset" })
-          vim.keymap.set("n", "<leader>ghs", gs.stage_hunk,                  { buffer = bufnr, desc = "Git hunk stage/unstage" })
+          vim.keymap.set("n", "<leader>ghp", gs.preview_hunk,                { buf = bufnr, desc = "Git hunk preview" })
+          vim.keymap.set("n", "<leader>ghr", gs.reset_hunk,                  { buf = bufnr, desc = "Git hunk reset" })
+          vim.keymap.set("n", "<leader>ghR", gs.reset_buffer,                { buf = bufnr, desc = "Git buffer reset" })
+          vim.keymap.set("n", "<leader>ghs", gs.stage_hunk,                  { buf = bufnr, desc = "Git hunk stage/unstage" })
 
           -- Hunk navigation: fall back to built-in ]c/[c when already in diff mode
           vim.keymap.set({ "n", "v" }, "]c", function()
             if vim.wo.diff then return "]c" end
             vim.schedule(function() gs.nav_hunk("next", { target = "all" }) end)
             return "<Ignore>"
-          end, { expr = true, buffer = bufnr, desc = "Next hunk" })
+          end, { expr = true, buf = bufnr, desc = "Next hunk" })
 
           vim.keymap.set({ "n", "v" }, "[c", function()
             if vim.wo.diff then return "[c" end
             vim.schedule(function() gs.nav_hunk("prev", { target = "all" }) end)
             return "<Ignore>"
-          end, { expr = true, buffer = bufnr, desc = "Previous hunk" })
+          end, { expr = true, buf = bufnr, desc = "Previous hunk" })
         end,
       })
     end,
