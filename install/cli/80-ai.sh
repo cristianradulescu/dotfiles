@@ -16,11 +16,34 @@ CLAUDE_PLUGINS=(
   rust-analyzer-lsp
 )
 
+# Symlink $1 (repo file) to $2, asking before replacing anything that isn't
+# already that symlink (e.g. machine-specific settings on a work laptop).
+# Declining, or having no terminal to ask on, leaves the target untouched.
+claude_link() {
+  local src=$1 dest=$2 answer
+  if [ "$(readlink "$dest")" = "$src" ]; then
+    log_skip "$dest"
+    return
+  fi
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if ! { read -r -p "  $dest exists and is not linked to dotfiles. Overwrite? (backup kept as $dest.bak) [y/N] " answer < /dev/tty; } 2>/dev/null; then
+      answer=n
+    fi
+    if [[ ! $answer =~ ^[Yy]$ ]]; then
+      log_info "Keeping existing $dest"
+      return
+    fi
+    mv -f "$dest" "$dest.bak"
+  fi
+  ln -s "$src" "$dest"
+  log_ok "Linked $dest"
+}
+
 # Symlink config into ~/.claude and install plugins enabled in settings.json
 claude_setup() {
   mkdir -p ~/.claude
-  ln -sf ~/dotfiles/.config/claude/settings.json ~/.claude/settings.json
-  ln -sf ~/dotfiles/.config/claude/statusline-command.sh ~/.claude/statusline-command.sh
+  claude_link ~/dotfiles/.config/claude/settings.json ~/.claude/settings.json
+  claude_link ~/dotfiles/.config/claude/statusline-command.sh ~/.claude/statusline-command.sh
 
   if ! claude plugin marketplace list 2>/dev/null | grep -q "$CLAUDE_MARKETPLACE"; then
     claude plugin marketplace add "anthropics/$CLAUDE_MARKETPLACE"
