@@ -4,7 +4,7 @@
 # Single-file script: copy or symlink it into a directory on your PATH.
 # Each VM lives in $QVM_HOME/<name>/ (vm.conf, disk.qcow2, OVMF_VARS.fd, runtime files).
 
-QVM_VERSION="0.10.0"
+QVM_VERSION="0.11.0"
 
 # ----------------------------------------------------------------------------
 # settings (override with environment variables)
@@ -58,6 +58,13 @@ Commands:
   console <name>               Attach to the serial console (leave with Ctrl-])
   ssh [user@]<name> [command]  SSH into a running VM (user: given, else edit --ssh-user,
                                else ssh's default)
+  upload [user@]<name> <source>... <target>
+                               Copy host files or folders into a running VM (scp -r);
+                               <target> is a guest path, relative to the user's home
+                               (as is ~/...: e.g. qvm upload vm notes.txt ~/docs/)
+  download [user@]<name> <source>... <target>
+                               Copy files or folders from a running VM to the host (scp -r);
+                               the <source>s are guest paths, relative to the user's home
   usb <name> [list]            USB devices passed to the VM, and whether they work
   usb <name> attach [vendor:product]
                                Pass a host USB device (e.g. a Wi-Fi adapter) to the VM;
@@ -1125,29 +1132,78 @@ cmd_console() {
   say "Left the console of '$name'."
 }
 
-# ssh [user@]<name> [command...]
-cmd_ssh() {
-  (($# >= 1)) || die "usage: qvm ssh [user@]<name> [command...]"
-  local target=$1 name user="" dir
-  shift
+# ssh_target <command> <[user@]name>: check that the VM runs, then set for ssh and scp:
+# SSH_PORT, SSH_OPTS (options both take) and SSH_HOST ([user@]127.0.0.1).
+ssh_target() {
+  local cmd=$1 target=$2 name user="" dir
   if [[ $target == -* ]]; then
-    die "qvm ssh takes no ssh options; for those run ssh yourself: ssh -p <port> ... 127.0.0.1 (port: qvm info <name>)"
+    die "qvm $cmd takes no ssh options; for those run ssh yourself: ssh -p <port> ... 127.0.0.1 (port: qvm info <name>)"
   fi
   name=${target##*@}
   if [[ $target == *@* ]]; then user=${target%@*}; fi
   require_vm "$name"
-  need ssh
   load_conf "$name"
   is_running "$name" || die "'$name' is not running; start it with: qvm start $name"
   user=${user:-${CONF[SSH_USER]:-}}
   dir=$(vm_dir "$name")
 
+  SSH_PORT=${CONF[SSH_PORT]}
   # Host keys live in the VM folder: accepted on first use, gone when the VM is deleted,
   # so a new VM on the same port never trips over an old key.
-  exec ssh -p "${CONF[SSH_PORT]}" \
-    -o "UserKnownHostsFile=$dir/known_hosts" \
-    -o StrictHostKeyChecking=accept-new \
-    "${user:+$user@}127.0.0.1" "$@"
+  SSH_OPTS=(-o "UserKnownHostsFile=$dir/known_hosts" -o StrictHostKeyChecking=accept-new)
+  SSH_HOST=${user:+$user@}127.0.0.1
+}
+
+# ssh [user@]<name> [command...]
+cmd_ssh() {
+  (($# >= 1)) || die "usage: qvm ssh [user@]<name> [command...]"
+  local SSH_PORT SSH_HOST
+  local -a SSH_OPTS
+  need ssh
+  ssh_target ssh "$1"
+  shift
+  exec ssh -p "$SSH_PORT" "${SSH_OPTS[@]}" "$SSH_HOST" "$@"
+}
+
+# local_path <path>: the host path as scp must get it. scp takes a path with a ':' before
+# any '/' (a:b) for a remote one, so such a path gets a leading ./
+local_path() {
+  if [[ $1 != /* && $1 == *:* ]]; then printf './%s' "$1"; else printf '%s' "$1"; fi
+}
+
+# guest_path <path>: the guest path as scp must get it. The shell turns ~/x into the host's
+# home (qvm upload vm f ~/ gets /home/<host user>/), which the guest user may not have:
+# a path in the host's home becomes relative, so it is in the guest user's home.
+guest_path() {
+  if [[ $1 == "$HOME" ]]; then printf '.'
+  elif [[ $1 == "$HOME"/* ]]; then printf '%s' "${1#"$HOME"/}"
+  else printf '%s' "$1"
+  fi
+}
+
+# upload|download [user@]<name> <source>... <target>: scp between the host and the guest.
+# Guest paths are relative to the user's home folder in the guest.
+cmd_copy() {
+  local cmd=$1
+  shift
+  (($# >= 3)) || die "usage: qvm $cmd [user@]<name> <source>... <target>"
+  local SSH_PORT SSH_HOST target p
+  local -a SSH_OPTS sources args=()
+  need scp
+  ssh_target "$cmd" "$1"
+  shift
+  target=${!#}
+  sources=("${@:1:$#-1}")
+
+  if [[ $cmd == upload ]]; then
+    for p in "${sources[@]}"; do args+=("$(local_path "$p")"); done
+    args+=("$SSH_HOST:$(guest_path "$target")")
+  else
+    for p in "${sources[@]}"; do args+=("$SSH_HOST:$(guest_path "$p")"); done
+    args+=("$(local_path "$target")")
+  fi
+  # -r: folders too. --: a path starting with '-' is not an option.
+  exec scp -r -P "$SSH_PORT" "${SSH_OPTS[@]}" -- "${args[@]}"
 }
 
 # ----------------------------------------------------------------------------
@@ -1941,6 +1997,7 @@ main() {
     console) cmd_console "$@" ;;
     view)    cmd_view "$@" ;;
     ssh)     cmd_ssh "$@" ;;
+    upload|download) cmd_copy "$cmd" "$@" ;;
     snapshot|snap) cmd_snapshot "$@" ;;
     forward|fwd) cmd_forward "$@" ;;
     usb)     cmd_usb "$@" ;;
