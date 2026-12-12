@@ -40,6 +40,8 @@ github_latest() {
 # ---------------------------------------------------------------------------
 # npm global package helper
 # manage_npm_tool <install|update> <display_name> <binary> <package>
+# npm 12+ blocks install scripts by default; the package's own scripts are
+# allowed (not its dependencies'), since CLIs often fetch their binary there.
 # ---------------------------------------------------------------------------
 
 manage_npm_tool() {
@@ -53,12 +55,12 @@ manage_npm_tool() {
       log_skip "$name"
     else
       log_info "Installing $name..."
-      sudo npm i -g "$package"
+      sudo npm i -g --allow-scripts="$package" "$package"
     fi
   elif [ "$action" = "update" ]; then
     if is_installed "$bin"; then
       log_info "Updating $name..."
-      sudo npm update -g "$package"
+      sudo npm update -g --allow-scripts="$package" "$package"
     else
       log_info "$name is not installed, skipping"
     fi

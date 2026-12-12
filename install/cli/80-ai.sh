@@ -64,8 +64,7 @@ claude_setup() {
 aitools_install() {
   echo "Installing $PACKAGE_NAME..."
 
-  manage_npm_tool install "OpenCode AI" opencode opencode-ai
-
+  # Seed the theme before installing, while opencode is still missing
   if ! is_installed opencode && [ ! -f ~/.local/state/opencode/kv.json ]; then
     mkdir -p ~/.local/state/opencode
     cat << 'EOF' > ~/.local/state/opencode/kv.json
@@ -74,6 +73,8 @@ aitools_install() {
 }
 EOF
   fi
+
+  manage_npm_tool install "OpenCode AI" opencode @opencode/cli
 
   if is_installed claude; then
     log_skip "ClaudeCode CLI"
@@ -89,7 +90,7 @@ EOF
 
 aitools_update() {
   echo "Updating $PACKAGE_NAME..."
-  manage_npm_tool update "OpenCode AI" opencode opencode-ai
+  manage_npm_tool update "OpenCode AI" opencode @opencode/cli
   if is_installed claude; then
     echo "Updating ClaudeCode CLI..."
     claude update
