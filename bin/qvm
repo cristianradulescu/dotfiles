@@ -1310,7 +1310,7 @@ cmd_info() {
   iso=${CONF[ISO]:-none}
   [[ $iso == none || -r $iso ]] || iso+=" (missing)"
   vsize=$(qemu-img info -U -- "$dir/disk.qcow2" 2>/dev/null |
-    sed -n 's/^virtual size: \(.*\) (.*/\1/p')
+    sed -n 's/^virtual size: \(.*\) (.*/\1/p') || true
 
   printf '  %-10s %s\n' \
     Name "$name" \
