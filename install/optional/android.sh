@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Android development (no Android Studio): JDK, Android SDK command-line tools,
-# HTTP Toolkit, scrcpy and the Kotlin LSP for Neovim
+# the emulator (managed with bin/avm), HTTP Toolkit, scrcpy and the Kotlin LSP for Neovim
 # Environment (JAVA_HOME, ANDROID_HOME, PATH) is set in .zshrc
 
 PACKAGE_NAME="Android SDK"
@@ -231,8 +231,9 @@ android_install() {
   sudo apt install -y openjdk-21-jdk unzip
 
   android_cmdline_tools_managed || android_bootstrap_cmdline_tools || return 1
-  # Gradle downloads the matching platform and build tools on the first build
-  android_sdkmanager "platform-tools"
+  # Gradle downloads the matching platform and build tools on the first build;
+  # system images for the emulator are downloaded by `avm create`
+  android_sdkmanager "platform-tools" "emulator"
 
   httptoolkit_install
   scrcpy_install

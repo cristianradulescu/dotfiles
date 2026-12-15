@@ -1,0 +1,1160 @@
+#!/usr/bin/env bash
+# avm — manage Android virtual devices (emulators) from the shell.
+#
+# Single-file script: copy or symlink it into a directory on your PATH.
+# A thin layer over the Android SDK's avdmanager, sdkmanager, emulator and adb:
+# devices are ordinary AVDs in $ANDROID_AVD_HOME (<name>.ini + <name>.avd/), so
+# they stay usable with the emulator command and other tools.
+
+AVM_VERSION="0.1.0"
+
+# ----------------------------------------------------------------------------
+# settings (override with environment variables)
+# ----------------------------------------------------------------------------
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+AVM_HOME="${ANDROID_AVD_HOME:-${ANDROID_USER_HOME:-$HOME/.android}/avd}"
+AVM_DEFAULT_DEVICE="${AVM_DEFAULT_DEVICE:-pixel_9}"
+AVM_DEFAULT_RAM_GB="${AVM_DEFAULT_RAM_GB:-4}"
+AVM_DEFAULT_DISK_GB="${AVM_DEFAULT_DISK_GB:-8}"
+AVM_BOOT_TIMEOUT="${AVM_BOOT_TIMEOUT:-300}"
+
+EMULATOR="$SDK/emulator/emulator"
+ADB="$SDK/platform-tools/adb"
+AVDMANAGER="$SDK/cmdline-tools/latest/bin/avdmanager"
+SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+
+# adb finds emulators by themselves only on console ports 5554..5584 (even numbers).
+PORT_FIRST=5554
+PORT_LAST=5584
+
+usage() {
+  cat <<EOF
+avm $AVM_VERSION — manage Android virtual devices (emulators)
+
+Usage: avm <command> [arguments]
+
+Commands:
+  create [name] [options]      Create a device; asks for anything not given as an option
+      --name NAME              letters, digits, '.', '_' and '-'
+      --device ID              hardware profile (default $AVM_DEFAULT_DEVICE; see: avm devices)
+      --image IMAGE            system image, e.g. android-37.2/google_apis_playstore_ps16k
+                               (default: newest stable Google Play image; see: avm images)
+                               downloaded first if it is not installed
+      --cpus N                 virtual CPUs (default 4, or fewer on a smaller host)
+      --ram GB                 memory in GB, at least 4 (default $AVM_DEFAULT_RAM_GB)
+      --disk GB                user data size in GB, at least 6 (default $AVM_DEFAULT_DISK_GB)
+      --camera CAM             back camera: webcam (the host's /dev/video0), webcamN,
+                               emulated (a virtual room) or none
+                               (default webcam when there is one, else emulated)
+      --yes                    don't ask for confirmation
+      --start [--headless]     start the device after creating it
+
+  start <name> [options] [-- emulator options]
+                               Start a device in a window and wait until Android has booted
+      --headless               no window (see it with: avm view)
+      --cold                   cold boot, ignoring the quick-boot snapshot
+      --wipe [--yes]           factory reset first: erases apps and data
+      --no-wait                return as soon as the emulator runs
+  view <name>                  Mirror a running device in a window (scrcpy); handy for --headless
+  stop <name> [--force] [--timeout SEC]
+                               Shut the emulator down (saving the quick-boot snapshot);
+                               --force kills it
+  status <name>                Running or stopped (exit status 0 if running, 1 if not)
+  list                         All devices with state, serial and resources (alias: ls)
+  info <name>                  Everything about one device
+  delete <name> [--yes]        Delete a device and its data; asks you to type its name (alias: rm)
+  edit <name> [options]        Change a stopped device; asks for each value if no option is given
+      --cpus N  --ram GB  --disk GB  --camera CAM  --keyboard on|off  --yes
+                               --disk applies after a wipe (avm start <name> --wipe)
+  serial <name>                Print the adb serial of a running device, e.g. for
+                               ANDROID_SERIAL=\$(avm serial <name>) ./gradlew installDebug
+  shell <name> [command]       adb shell on a running device
+  adb <name> <arguments>       Run adb against a running device (avm adb pixel logcat)
+  snapshot <name> [list]                List snapshots (alias: snap)
+  snapshot <name> create [snapshot]     Take one of the running device (default name: date-time)
+  snapshot <name> load <snapshot>       Go back to one on the running device
+  snapshot <name> delete <snapshot> [--yes]  Delete one
+                               default_boot is the quick-boot snapshot that stop saves
+  images [--all]               Installed system images (--all: also those available to download)
+  devices                      Hardware profiles for create --device
+  help                         Show this help
+  version                      Show the version
+
+Environment:
+  ANDROID_HOME        Android SDK (now: $SDK)
+  ANDROID_AVD_HOME    where devices are stored (now: $AVM_HOME)
+  AVM_DEFAULT_DEVICE, AVM_DEFAULT_RAM_GB, AVM_DEFAULT_DISK_GB   create defaults
+  AVM_BOOT_TIMEOUT    seconds start waits for Android to boot (now: $AVM_BOOT_TIMEOUT)
+EOF
+}
+
+# ----------------------------------------------------------------------------
+# helpers: output
+# ----------------------------------------------------------------------------
+say()  { printf '%s\n' "$*"; }
+warn() { printf 'avm: warning: %s\n' "$*" >&2; }
+die()  { printf 'avm: error: %s\n' "$*" >&2; exit 1; }
+# Message shown when an answer to a prompt is rejected.
+bad()  { printf '  ! %s\n' "$*" >&2; }
+
+interactive() { [[ -t 0 ]]; }
+
+# ----------------------------------------------------------------------------
+# helpers: prompts
+# ----------------------------------------------------------------------------
+
+# ask_yn <question> <y|n default>  -> exit status 0 for yes
+# Non-interactive: returns the default.
+ask_yn() {
+  local question=$1 def=$2 reply hint="[y/N]"
+  [[ $def == y ]] && hint="[Y/n]"
+  if ! interactive; then [[ $def == y ]]; return; fi
+  while :; do
+    read -r -p "$question $hint " reply || die "input closed"
+    reply=${reply:-$def}
+    case ${reply,,} in
+      y|yes) return 0 ;;
+      n|no)  return 1 ;;
+      *)     bad "answer y or n" ;;
+    esac
+  done
+}
+
+# resolve <var> <label> <default> <validator> [validator args...]
+# Fills <var> from: its current value (set by a command-line option), a prompt
+# (interactive), or the default (non-interactive). The validator is called with
+# the value as its last argument, prints why it is rejected and returns 1.
+resolve() {
+  local -n _rv=$1
+  local label=$2 def=$3 reply
+  shift 3
+  if [[ -n $_rv ]]; then
+    "$@" "$_rv" || die "invalid $label: $_rv"
+    return
+  fi
+  if ! interactive; then
+    _rv=$def
+    "$@" "$_rv" || die "$label: no valid value (pass it as an option)"
+    return
+  fi
+  while :; do
+    read -r -p "$label${def:+ [$def]}: " reply || die "input closed"
+    reply=${reply:-$def}
+    if "$@" "$reply"; then _rv=$reply; return; fi
+  done
+}
+
+# ----------------------------------------------------------------------------
+# helpers: validators (value is always the last argument)
+# ----------------------------------------------------------------------------
+check_int() {  # check_int <min> <max> <value>
+  local min=$1 max=$2 v=$3
+  if [[ ! $v =~ ^[1-9][0-9]{0,8}$ ]] || ((v < min || v > max)); then
+    bad "enter a whole number from $min to $max"
+    return 1
+  fi
+}
+
+# The emulator accepts these characters in AVD names.
+name_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
+
+check_new_name() {
+  local n=$1
+  if [[ -z $n ]]; then bad "a name is required"; return 1; fi
+  if ! name_ok "$n"; then
+    bad "use up to 64 letters, digits, '.', '_' or '-' (not first)"; return 1
+  fi
+  if [[ -e $AVM_HOME/$n.ini || -e $AVM_HOME/$n.avd ]]; then
+    bad "a device named '$n' already exists"; return 1
+  fi
+}
+
+check_cpus() { check_int 1 "$(host_cpus)" "$1"; }
+
+# Current system images need at least 4 GB of RAM and 6 GB of user data: the
+# emulator raises smaller values at boot (keeping the smaller RAM in config.ini).
+MIN_RAM_GB=4
+MIN_DISK_GB=6
+
+check_ram() {
+  local gb=$1 host_gb
+  host_gb=$(host_ram_gb)
+  check_int "$MIN_RAM_GB" "$host_gb" "$gb" || return 1
+  if ((gb * 4 > host_gb * 3)); then
+    warn "${gb} GB is more than 75% of this host's ${host_gb} GB"
+  fi
+}
+
+check_disk() {
+  local gb=$1 free_gb
+  check_int "$MIN_DISK_GB" 1024 "$gb" || return 1
+  free_gb=$(free_disk_gb "$AVM_HOME")
+  if ((gb > free_gb)); then
+    warn "${gb} GB is more than the ${free_gb} GB free; the data image grows as used and may fill up"
+  fi
+}
+
+check_camera() {
+  case $1 in
+    emulated|none) return 0 ;;
+    webcam|webcam[0-9]*)
+      local n=${1#webcam}
+      [[ $n =~ ^[0-9]*$ ]] || { bad "write webcam or webcamN, e.g. webcam1"; return 1; }
+      [[ -e /dev/video${n:-0} ]] || warn "/dev/video${n:-0} does not exist now; the camera will not work without it"
+      return 0 ;;
+    *) bad "choose webcam, webcamN, emulated or none"; return 1 ;;
+  esac
+}
+
+check_onoff() {
+  [[ $1 == on || $1 == off ]] || { bad "choose on or off"; return 1; }
+}
+
+check_device() {
+  if ! device_ids | grep -xF -- "$1" >/dev/null; then
+    bad "unknown hardware profile '$1' (see: avm devices)"; return 1
+  fi
+}
+
+check_image() {
+  local img=$1
+  if [[ ! $img =~ ^android-[A-Za-z0-9.-]+/[a-z0-9_]+$ ]]; then
+    bad "write it as android-<version>/<variant>, e.g. android-37.2/google_apis_playstore_ps16k"
+    return 1
+  fi
+  image_installed "$img" && return 0
+  if ! available_images | grep -xF -- "$img" >/dev/null; then
+    bad "no system image $img for $(host_abi) (see: avm images --all)"; return 1
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# helpers: host and SDK facts
+# ----------------------------------------------------------------------------
+host_cpus()   { nproc; }
+host_ram_gb() { awk '/^MemTotal:/ { printf "%d", $2 / 1048576 }' /proc/meminfo; }
+
+# free_disk_gb <path>: free space on the filesystem holding <path> (or its nearest existing parent)
+free_disk_gb() {
+  local p=$1
+  while [[ ! -e $p ]]; do p=$(dirname "$p"); done
+  df -Pk -- "$p" | awk 'NR == 2 { printf "%d", $4 / 1048576 }'
+}
+
+kvm_usable() { [[ -r /dev/kvm && -w /dev/kvm ]]; }
+
+host_abi() {
+  case $(uname -m) in
+    x86_64) printf x86_64 ;;
+    aarch64|arm64) printf arm64-v8a ;;
+    *) die "no Android system images for $(uname -m)" ;;
+  esac
+}
+
+# need <tool>...: emulator, adb, avdmanager, sdkmanager or scrcpy; die with a hint if missing
+need() {
+  local t
+  for t in "$@"; do
+    case $t in
+      emulator)
+        [[ -x $EMULATOR ]] && continue
+        [[ -x $SDKMANAGER ]] || die "the Android emulator is not installed, nor sdkmanager to install it"
+        if ask_yn "The Android emulator is not installed. Install it now (about 400 MB)?" n; then
+          yes | "$SDKMANAGER" --install emulator >/dev/null || die "could not install the emulator"
+          [[ -x $EMULATOR ]] || die "the emulator was not installed at $EMULATOR"
+        else
+          die "install it with: sdkmanager emulator"
+        fi ;;
+      adb) [[ -x $ADB ]] || die "adb not found at $ADB (install it with: sdkmanager platform-tools)" ;;
+      avdmanager|sdkmanager)
+        [[ -x $SDK/cmdline-tools/latest/bin/$t ]] ||
+          die "$t not found in $SDK/cmdline-tools/latest/bin (dotfiles install android)" ;;
+      scrcpy) command -v scrcpy >/dev/null || die "scrcpy not found (dotfiles install android)" ;;
+    esac
+  done
+}
+
+# Hardware profile IDs (pixel_9, ...), read once.
+DEVICE_IDS=""
+device_ids() {
+  if [[ -z $DEVICE_IDS ]]; then
+    need avdmanager
+    DEVICE_IDS=$("$AVDMANAGER" list device -c 2>/dev/null) || die "avdmanager could not list hardware profiles"
+  fi
+  printf '%s\n' "$DEVICE_IDS"
+}
+
+# Installed system images for this host, as android-<version>/<variant>.
+installed_images() {
+  local abi d rel
+  abi=$(host_abi)
+  for d in "$SDK"/system-images/*/*/"$abi"; do
+    [[ -d $d ]] || continue
+    rel=${d#"$SDK"/system-images/}
+    printf '%s\n' "${rel%/"$abi"}"
+  done
+}
+
+image_installed() { [[ -d $SDK/system-images/$1/$(host_abi) ]]; }
+
+# System images sdkmanager can download for this host (slow: reads the remote index once).
+AVAILABLE_IMAGES=""
+available_images() {
+  if [[ -z $AVAILABLE_IMAGES ]]; then
+    need sdkmanager
+    local abi
+    abi=$(host_abi)
+    AVAILABLE_IMAGES=$("$SDKMANAGER" --list 2>/dev/null |
+      awk -v abi="$abi" -F'[;| ]+' '
+        { sub(/^[ \t]+/, "") }
+        /^system-images;/ { split($0, p, /[ \t|]+/); split(p[1], f, ";"); if (f[4] == abi) print f[2] "/" f[3] }' |
+      sort -u -V) || die "sdkmanager could not list system images"
+  fi
+  printf '%s\n' "$AVAILABLE_IMAGES"
+}
+
+image_package() { printf 'system-images;%s;%s' "${1/\//;}" "$(host_abi)"; }
+
+# stable_image: an image of a released Android version (no beta, preview or canary)
+stable_image() { [[ $1 =~ ^android-[0-9]+(\.[0-9]+)?/ ]]; }
+
+# default_image: the newest stable Google Play image, installed if possible
+default_image() {
+  local img
+  img=$(installed_images | grep '/google_apis_playstore' | while read -r i; do
+    stable_image "$i" && printf '%s\n' "$i"; done | sort -V | tail -n 1)
+  if [[ -z $img ]]; then
+    img=$(available_images | grep '/google_apis_playstore' | while read -r i; do
+      stable_image "$i" && printf '%s\n' "$i"; done | sort -V | tail -n 1)
+  fi
+  printf '%s' "$img"
+}
+
+# ----------------------------------------------------------------------------
+# helpers: device files
+# ----------------------------------------------------------------------------
+
+# avd_dir <name>: the device folder, as its <name>.ini points to
+avd_dir() {
+  local p
+  p=$(ini_get "$AVM_HOME/$1.ini" path)
+  [[ -n $p && -d $p ]] || p=$AVM_HOME/$1.avd
+  printf '%s' "$p"
+}
+
+avd_names() {
+  local f n
+  for f in "$AVM_HOME"/*.ini; do
+    [[ -f $f ]] || continue
+    n=${f##*/}
+    n=${n%.ini}
+    if name_ok "$n"; then printf '%s\n' "$n"; fi
+  done
+}
+
+# require_avd <name>: the device must exist
+require_avd() {
+  local n=$1
+  [[ -n $n ]] || die "which device? (give its name; see: avm list)"
+  name_ok "$n" || die "invalid device name: $n"
+  [[ -f $AVM_HOME/$n.ini && -f $(avd_dir "$n")/config.ini ]] || die "no device named '$n' in $AVM_HOME"
+}
+
+# ini_get <file> <key>: the value of key=value (last one wins), "" if absent
+ini_get() {
+  [[ -f $1 ]] || return 0
+  awk -v k="$2" '
+    { i = index($0, "="); key = substr($0, 1, i - 1); gsub(/^[ \t]+|[ \t]+$/, "", key) }
+    i && key == k { v = substr($0, i + 1); gsub(/^[ \t]+|[ \t]+$/, "", v) }
+    END { printf "%s", v }' "$1"
+}
+
+# ini_set <file> <key> <value>: replace key=value, or append it
+ini_set() {
+  local file=$1 tmp
+  tmp=$(mktemp "$file.XXXXXX")
+  awk -v k="$2" -v v="$3" '
+    { i = index($0, "="); key = substr($0, 1, i - 1); gsub(/^[ \t]+|[ \t]+$/, "", key) }
+    i && key == k { if (!done) print k "=" v; done = 1; next }
+    { print }
+    END { if (!done) print k "=" v }' "$file" >"$tmp"
+  mv -- "$tmp" "$file"
+}
+
+conf() { ini_get "$(avd_dir "$1")/config.ini" "$2"; }
+
+# avd_pid <name>: pid of the emulator running this device (exit status 1 if none)
+avd_pid() {
+  local name=$1 p args i
+  for p in $(pgrep -f 'qemu-system-|emulator' 2>/dev/null); do
+    mapfile -d '' args <"/proc/$p/cmdline" 2>/dev/null || continue
+    [[ ${args[0]:-} == *qemu-system-* ]] || continue
+    for ((i = 1; i < ${#args[@]}; i++)); do
+      if [[ ${args[i]} == "@$name" ]] ||
+        [[ ${args[i]} == -avd && ${args[i + 1]:-} == "$name" ]]; then
+        printf '%s' "$p"
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+is_running() { avd_pid "$1" >/dev/null; }
+
+# avd_serial <name>: adb serial of the running device (exit status 1 if not found)
+avd_serial() {
+  local name=$1 pid args i s
+  pid=$(avd_pid "$name") || return 1
+  # Started by avm (or with -port): the console port is on the command line.
+  mapfile -d '' args <"/proc/$pid/cmdline" 2>/dev/null || true
+  for ((i = 1; i < ${#args[@]}; i++)); do
+    if [[ ${args[i]} == -port && ${args[i + 1]:-} =~ ^[0-9]+$ ]]; then
+      printf 'emulator-%s' "${args[i + 1]}"
+      return 0
+    fi
+  done
+  # Otherwise ask each emulator adb knows which device it runs.
+  [[ -x $ADB ]] || return 1
+  for s in $("$ADB" devices 2>/dev/null | awk '$1 ~ /^emulator-[0-9]+$/ { print $1 }'); do
+    if [[ $(timeout 5 "$ADB" -s "$s" emu avd name 2>/dev/null | head -n 1 | tr -d '\r') == "$name" ]]; then
+      printf '%s' "$s"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# emu <serial> <seconds> <console command...>: succeeds when the emulator console answers OK
+emu() {
+  local serial=$1 secs=$2
+  shift 2
+  timeout "$secs" "$ADB" -s "$serial" emu "$@" 2>/dev/null | tr -d '\r' | grep -x OK >/dev/null
+}
+
+# require_serial <name>: the serial of a running device, or die
+require_serial() {
+  local s
+  is_running "$1" || die "'$1' is not running; start it with: avm start $1"
+  s=$(avd_serial "$1") || die "'$1' is running but adb does not see it (try: adb devices)"
+  printf '%s' "$s"
+}
+
+booted() {
+  [[ $(timeout 5 "$ADB" -s "$1" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]
+}
+
+port_in_use() {
+  [[ -n $(ss -Htln "( sport = :$1 or sport = :$(($1 + 1)) )" 2>/dev/null) ]]
+}
+
+next_free_port() {
+  local p
+  for ((p = PORT_FIRST; p <= PORT_LAST; p += 2)); do
+    port_in_use "$p" || { printf '%s' "$p"; return 0; }
+  done
+  die "no free emulator port from $PORT_FIRST to $PORT_LAST (adb only sees those)"
+}
+
+# Values in config.ini, shown for people
+fmt_ram() {  # fmt_ram <MB>
+  [[ $1 =~ ^[0-9]+$ ]] || { printf '%s' "${1:-?}"; return; }
+  if (($1 % 1024 == 0)); then printf '%d GB' $(($1 / 1024)); else printf '%d MB' "$1"; fi
+}
+
+# disk_gb <size>: disk.dataPartition.size (8G, 6144M or bytes) in whole GB
+disk_gb() {
+  local s=${1^^}
+  case $s in
+    *G) printf '%d' "${s%G}" ;;
+    *M) printf '%d' $((${s%M} / 1024)) ;;
+    *K) printf '%d' $((${s%K} / 1048576)) ;;
+    [0-9]*) printf '%d' $((s / 1073741824)) ;;
+    *) printf '?' ;;
+  esac
+}
+
+# camera_name <hw.camera.back value>: webcam0 is shown as webcam
+camera_name() {
+  case $1 in
+    webcam0) printf webcam ;;
+    "") printf none ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+camera_conf() { [[ $1 == webcam ]] && printf webcam0 || printf '%s' "$1"; }
+
+# image_of <name>: android-<version>/<variant> from image.sysdir.1
+image_of() {
+  local d
+  d=$(conf "$1" image.sysdir.1)
+  d=${d#system-images/}
+  d=${d%/}
+  printf '%s' "${d%/*}"
+}
+
+# android_version <image>: e.g. "Android 17 (API 37.2)", from the image's build.prop
+android_version() {
+  local prop rel api
+  prop=$SDK/system-images/$1/$(host_abi)/build.prop
+  rel=$(sed -n 's/^ro\.\(system\.\)\{0,1\}build\.version\.release=//p' "$prop" 2>/dev/null | head -n 1)
+  api=${1%%/*}
+  api=${api#android-}
+  if [[ -n $rel ]]; then printf 'Android %s (API %s)' "$rel" "$api"; else printf 'API %s' "$api"; fi
+}
+
+uptime_of() { ps -o etime= -p "$1" | tr -d ' '; }
+disk_used() { du -sh -- "$1" 2>/dev/null | cut -f1; }
+
+snapshot_names() {
+  local d
+  for d in "$(avd_dir "$1")"/snapshots/*/; do
+    [[ -d $d ]] || continue
+    d=${d%/}
+    printf '%s\n' "${d##*/}"
+  done
+}
+
+# ----------------------------------------------------------------------------
+# create
+# ----------------------------------------------------------------------------
+
+# suggest_name <device> <image>: pixel_9 + android-37.2/... -> pixel-9-api-37
+suggest_name() {
+  local base api n i=2
+  base=${1//_/-}
+  api=${2%%/*}
+  api=${api#android-}
+  api=${api%%.*}
+  n="$base-api-$api"
+  while [[ -e $AVM_HOME/$n.ini ]]; do n="$base-api-$api-$i"; i=$((i + 1)); done
+  printf '%s' "$n"
+}
+
+cmd_create() {
+  local name="" device="" image="" cpus="" ram="" disk="" camera="" yes=0 start=0 headless=0
+  while (($#)); do
+    case $1 in
+      --name|--device|--image|--cpus|--ram|--disk|--camera)
+        (($# >= 2)) || die "$1 needs a value"
+        case $1 in
+          --name) name=$2 ;;  --device) device=$2 ;;  --image) image=$2 ;;
+          --cpus) cpus=$2 ;;  --ram) ram=$2 ;;  --disk) disk=$2 ;;  --camera) camera=$2 ;;
+        esac
+        shift ;;
+      --yes|-y) yes=1 ;;
+      --start) start=1 ;;
+      --headless) headless=1 ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for create: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1 ;;
+    esac
+    shift
+  done
+  ((headless && !start)) && die "--headless goes with --start"
+  need avdmanager sdkmanager emulator
+  kvm_usable || warn "/dev/kvm is not usable: the emulator will be very slow (add yourself to the kvm group)"
+  mkdir -p -- "$AVM_HOME"
+
+  local def_cpus def_camera=emulated def_image
+  def_cpus=$(host_cpus)
+  ((def_cpus > 4)) && def_cpus=4
+  [[ -e /dev/video0 ]] && def_camera=webcam
+
+  resolve device "Hardware profile (see: avm devices)" "$AVM_DEFAULT_DEVICE" check_device
+  if [[ -z $image ]]; then
+    def_image=$(default_image)
+    [[ -n $def_image ]] || warn "no stable Google Play image found; give one (see: avm images --all)"
+  fi
+  resolve image "System image (see: avm images)" "${def_image:-}" check_image
+  resolve name "Name" "$(suggest_name "$device" "$image")" check_new_name
+  resolve cpus "CPUs" "$def_cpus" check_cpus
+  resolve ram "RAM in GB" "$AVM_DEFAULT_RAM_GB" check_ram
+  resolve disk "User data in GB" "$AVM_DEFAULT_DISK_GB" check_disk
+  resolve camera "Back camera (webcam, emulated, none)" "$def_camera" check_camera
+
+  local install=0
+  image_installed "$image" || install=1
+  say ""
+  say "  Name      $name"
+  say "  Device    $device"
+  say "  Image     $image$( ((install)) && printf ' (to download)')"
+  say "  CPUs      $cpus"
+  say "  RAM       $ram GB"
+  say "  Data      $disk GB"
+  say "  Camera    $camera (back), emulated (front)"
+  say "  Folder    $AVM_HOME/$name.avd"
+  if ((!yes)) && ! ask_yn "Create it?" y; then
+    say "Not created."
+    return
+  fi
+
+  local pkg
+  pkg=$(image_package "$image")
+  if ((install)); then
+    say "Downloading $pkg..."
+    yes | "$SDKMANAGER" --install "$pkg" >/dev/null || die "could not install $pkg"
+    image_installed "$image" || die "$pkg did not install"
+  fi
+
+  # "no": don't make a custom hardware profile (avdmanager asks on stdin)
+  if ! printf 'no\n' | "$AVDMANAGER" create avd -n "$name" -d "$device" -k "$pkg" >/dev/null; then
+    die "avdmanager could not create '$name'"
+  fi
+
+  local cfg
+  cfg=$(avd_dir "$name")/config.ini
+  ini_set "$cfg" hw.cpu.ncore "$cpus"
+  ini_set "$cfg" hw.ramSize "$((ram * 1024))"
+  ini_set "$cfg" disk.dataPartition.size "${disk}G"
+  ini_set "$cfg" hw.camera.back "$(camera_conf "$camera")"
+  ini_set "$cfg" hw.camera.front emulated
+  ini_set "$cfg" hw.keyboard yes
+  ini_set "$cfg" hw.gpu.enabled yes
+  ini_set "$cfg" hw.gpu.mode auto
+
+  say "Created '$name'."
+  if ((start)); then
+    if ((headless)); then cmd_start "$name" --headless; else cmd_start "$name"; fi
+  else
+    say "  Start: avm start $name"
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# start / stop
+# ----------------------------------------------------------------------------
+cmd_start() {
+  local name="" headless=0 cold=0 wipe=0 yes=0 wait=1 extra=()
+  while (($#)); do
+    case $1 in
+      --headless) headless=1 ;;
+      --cold) cold=1 ;;
+      --wipe) wipe=1 ;;
+      --yes|-y) yes=1 ;;
+      --no-wait) wait=0 ;;
+      --) shift; extra=("$@"); break ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for start: $1 (emulator options go after --)" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1 ;;
+    esac
+    shift
+  done
+  require_avd "$name"
+  need emulator adb
+
+  local dir pid
+  dir=$(avd_dir "$name")
+  if pid=$(avd_pid "$name"); then die "'$name' is already running (pid $pid)"; fi
+  kvm_usable || warn "/dev/kvm is not usable: the emulator will be very slow (add yourself to the kvm group)"
+
+  if ((wipe && !yes)); then
+    interactive || die "pass --yes to wipe without a prompt"
+    ask_yn "Wipe '$name'? Its apps and data are erased." n || { say "Not started."; return; }
+  fi
+
+  local port args
+  port=$(next_free_port)
+  args=(-avd "$name" -port "$port" -no-boot-anim)
+  ((headless)) && args+=(-no-window)
+  ((cold)) && args+=(-no-snapshot-load)
+  ((wipe)) && args+=(-wipe-data)
+  args+=("${extra[@]}")
+
+  local log=$dir/avm.log
+  {
+    printf '\n=== %s start\n' "$(date -Iseconds)"
+    printf '%q ' "$EMULATOR" "${args[@]}"
+    printf '\n'
+  } >>"$log"
+  local log_offset
+  log_offset=$(stat -c %s -- "$log")
+
+  "$ADB" start-server >/dev/null 2>&1 || true
+  # New session: the emulator keeps running after this terminal closes.
+  setsid "$EMULATOR" "${args[@]}" >>"$log" 2>&1 </dev/null &
+  local launcher=$! serial=emulator-$port
+
+  # failed_start: what the emulator wrote during this start, then exit
+  failed_start() {
+    printf 'avm: error: %s (full log: %s):\n' "$1" "$log" >&2
+    tail -c +$((log_offset + 1)) -- "$log" | tail -n 10 | sed 's/^/  /' >&2
+    exit 1
+  }
+
+  local i
+  for ((i = 0; i < 100; i++)); do
+    pid=$(avd_pid "$name") && break
+    kill -0 "$launcher" 2>/dev/null || break
+    sleep 0.2
+  done
+  [[ -n $pid ]] || failed_start "the emulator did not start"
+
+  if ((wait)); then
+    local t0=$SECONDS
+    printf 'Starting %s (%s), waiting for Android to boot...' "$name" "$serial"
+    until booted "$serial"; do
+      if ! is_running "$name"; then printf '\n'; failed_start "the emulator stopped while booting"; fi
+      if ((SECONDS - t0 > AVM_BOOT_TIMEOUT)); then
+        printf '\n'
+        die "not booted after ${AVM_BOOT_TIMEOUT}s; it is still starting (avm status $name, log: $log)"
+      fi
+      sleep 2
+    done
+    printf ' booted in %ds.\n' $((SECONDS - t0))
+  else
+    say "Started '$name' (pid $pid); Android is booting (avm status $name)."
+  fi
+
+  say "  Serial: $serial   (ANDROID_SERIAL=$serial, or: adb -s $serial ...)"
+  if ((headless)); then
+    say "  View:   avm view $name   (no window: started with --headless)"
+  else
+    say "  Window: closing it stops the device and saves its quick-boot snapshot"
+  fi
+  say "  Stop:   avm stop $name"
+}
+
+cmd_view() {
+  (($# == 1)) || die "usage: avm view <name>"
+  local name=$1 serial
+  require_avd "$name"
+  need adb scrcpy
+  serial=$(require_serial "$name")
+  setsid scrcpy -s "$serial" --window-title "$name" >/dev/null 2>&1 </dev/null &
+  say "Opened a scrcpy window on '$name' ($serial); closing it leaves the device running."
+}
+
+# wait_stopped <name> <seconds>: succeeds as soon as the device is no longer running
+wait_stopped() {
+  local i
+  for ((i = 0; i < $2 * 2; i++)); do
+    is_running "$1" || return 0
+    sleep 0.5
+  done
+  ! is_running "$1"
+}
+
+# force_stop <name> <pid>: SIGTERM, then SIGKILL, each given 5 seconds
+force_stop() {
+  local name=$1 pid=$2
+  kill -TERM "$pid" 2>/dev/null || true
+  wait_stopped "$name" 5 && return 0
+  warn "the emulator is not responding; killing it (like pulling the battery)"
+  kill -KILL "$pid" 2>/dev/null || true
+  wait_stopped "$name" 5
+}
+
+cmd_stop() {
+  local name="" force=0 timeout=60
+  while (($#)); do
+    case $1 in
+      --force) force=1 ;;
+      --timeout)
+        (($# >= 2)) || die "--timeout needs a value"
+        [[ $2 =~ ^[0-9]+$ ]] || die "--timeout must be seconds"
+        timeout=$2; shift ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for stop: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1 ;;
+    esac
+    shift
+  done
+  require_avd "$name"
+
+  local pid serial
+  if ! pid=$(avd_pid "$name"); then say "'$name' is not running."; return; fi
+
+  if ((force)); then
+    force_stop "$name" "$pid" || die "could not stop '$name' (pid $pid)"
+    say "'$name' stopped."
+    return
+  fi
+
+  need adb
+  if ! serial=$(avd_serial "$name") || ! emu "$serial" 10 kill; then
+    die "the emulator console of '$name' did not answer. Force it with: avm stop $name --force"
+  fi
+  say "Asked '$name' to shut down (saving its quick-boot snapshot); waiting up to ${timeout}s..."
+  if wait_stopped "$name" "$timeout"; then
+    say "'$name' stopped."
+    return
+  fi
+  die "'$name' is still running. Force it with: avm stop $name --force"
+}
+
+# ----------------------------------------------------------------------------
+# access
+# ----------------------------------------------------------------------------
+cmd_serial() {
+  (($# == 1)) || die "usage: avm serial <name>"
+  require_avd "$1"
+  require_serial "$1"
+  printf '\n'
+}
+
+cmd_shell() {
+  (($# >= 1)) || die "usage: avm shell <name> [command]"
+  local name=$1 serial
+  shift
+  require_avd "$name"
+  need adb
+  serial=$(require_serial "$name")
+  exec "$ADB" -s "$serial" shell "$@"
+}
+
+cmd_adb() {
+  (($# >= 2)) || die "usage: avm adb <name> <adb arguments>"
+  local name=$1 serial
+  shift
+  require_avd "$name"
+  need adb
+  serial=$(require_serial "$name")
+  exec "$ADB" -s "$serial" "$@"
+}
+
+# ----------------------------------------------------------------------------
+# list / status / info / delete
+# ----------------------------------------------------------------------------
+cmd_list() {
+  (($# == 0)) || die "list takes no arguments"
+  local names=() n w=4
+  mapfile -t names < <(avd_names)
+  if ((${#names[@]} == 0)); then
+    say "No devices in $AVM_HOME. Create one with: avm create"
+    return
+  fi
+  for n in "${names[@]}"; do
+    if ((${#n} > w)); then w=${#n}; fi
+  done
+
+  local fmt="%-${w}s  %-8s %-14s %-12s %-40s %4s %6s %9s\n"
+  # shellcheck disable=SC2059  # the format is built above
+  printf "$fmt" NAME STATE SERIAL DEVICE IMAGE CPUS RAM DATA
+  for n in "${names[@]}"; do
+    # A subshell per device: a broken config only affects its own row.
+    # shellcheck disable=SC2059
+    (
+      local state=stopped serial=- data
+      if is_running "$n"; then
+        state=running
+        serial=$(avd_serial "$n") || serial='?'
+      fi
+      data="$(disk_used "$(avd_dir "$n")")/$(disk_gb "$(conf "$n" disk.dataPartition.size)")G"
+      printf "$fmt" "$n" "$state" "$serial" "$(conf "$n" hw.device.name)" "$(image_of "$n")" \
+        "$(conf "$n" hw.cpu.ncore)" "$(fmt_ram "$(conf "$n" hw.ramSize)")" "$data"
+    ) || printf "%-${w}s  (config has errors; see: avm info %s)\n" "$n" "$n"
+  done
+}
+
+# state_of <name>: running (pid, uptime, serial, booted or not) or stopped
+state_of() {
+  local pid serial boot=booting
+  pid=$(avd_pid "$1") || { printf stopped; return 1; }
+  if serial=$(avd_serial "$1"); then
+    booted "$serial" && boot=booted
+    printf 'running (pid %s, up %s, %s, %s)' "$pid" "$(uptime_of "$pid")" "$serial" "$boot"
+  else
+    printf 'running (pid %s, up %s, not seen by adb)' "$pid" "$(uptime_of "$pid")"
+  fi
+}
+
+# status <name>: one line; exit status 0 when running, 1 when stopped (for scripts)
+cmd_status() {
+  (($# == 1)) || die "usage: avm status <name>"
+  require_avd "$1"
+  local state
+  if state=$(state_of "$1"); then say "$1: $state"; return 0; fi
+  say "$1: stopped"
+  return 1
+}
+
+cmd_info() {
+  (($# == 1)) || die "usage: avm info <name>"
+  local name=$1 dir image state cam_back cam_front snaps
+  require_avd "$name"
+  dir=$(avd_dir "$name")
+  image=$(image_of "$name")
+  state=$(state_of "$name") || true
+  cam_back=$(camera_name "$(conf "$name" hw.camera.back)")
+  cam_front=$(camera_name "$(conf "$name" hw.camera.front)")
+  snaps=$(snapshot_names "$name" | wc -l)
+  image_installed "$image" || image+=" (not installed!)"
+
+  printf '  %-10s %s\n' \
+    Name "$name" \
+    State "$state" \
+    Device "$(conf "$name" hw.device.name) ($(conf "$name" hw.lcd.width)x$(conf "$name" hw.lcd.height), $(conf "$name" hw.lcd.density) dpi)" \
+    Image "$image" \
+    Android "$(android_version "$(image_of "$name")")" \
+    CPUs "$(conf "$name" hw.cpu.ncore)" \
+    RAM "$(fmt_ram "$(conf "$name" hw.ramSize)")" \
+    Data "$(disk_gb "$(conf "$name" disk.dataPartition.size)") GB, $(disk_used "$dir") used on the host" \
+    Cameras "back: $cam_back, front: $cam_front  (avm edit $name --camera ...)" \
+    Keyboard "$( [[ $(conf "$name" hw.keyboard) == yes ]] && printf on || printf off)  (host keyboard types into the device)" \
+    GPU "$(conf "$name" hw.gpu.mode)" \
+    Snapshots "$snaps  (avm snapshot $name list)" \
+    Folder "$dir" \
+    Log "$dir/avm.log"
+}
+
+cmd_delete() {
+  local name="" yes=0
+  while (($#)); do
+    case $1 in
+      --yes|-y) yes=1 ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for delete: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1 ;;
+    esac
+    shift
+  done
+  require_avd "$name"
+
+  local dir pid reply
+  dir=$(avd_dir "$name")
+  if pid=$(avd_pid "$name"); then
+    die "'$name' is running (pid $pid); stop it first: avm stop $name"
+  fi
+
+  say "This deletes device '$name': everything in $dir ($(disk_used "$dir")),"
+  say "including its apps, data and snapshots. This cannot be undone."
+  say "The system image it uses is kept: $(image_of "$name")"
+
+  if ((!yes)); then
+    interactive || die "pass --yes to delete without a prompt"
+    read -r -p "Type the device name to confirm: " reply || die "input closed"
+    if [[ $reply != "$name" ]]; then
+      say "Not deleted."
+      return
+    fi
+  fi
+  if [[ -x $AVDMANAGER ]]; then
+    "$AVDMANAGER" delete avd -n "$name" >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$dir" "$AVM_HOME/$name.ini"
+  say "Deleted '$name'."
+}
+
+# ----------------------------------------------------------------------------
+# edit
+# ----------------------------------------------------------------------------
+cmd_edit() {
+  local name="" cpus="" ram="" disk="" camera="" keyboard="" yes=0 given=0
+  while (($#)); do
+    case $1 in
+      --cpus|--ram|--disk|--camera|--keyboard)
+        (($# >= 2)) || die "$1 needs a value"
+        case $1 in
+          --cpus) cpus=$2 ;;  --ram) ram=$2 ;;  --disk) disk=$2 ;;
+          --camera) camera=$2 ;;  --keyboard) keyboard=$2 ;;
+        esac
+        given=1
+        shift ;;
+      --yes|-y) yes=1 ;;
+      -h|--help) usage; return ;;
+      -*) die "unknown option for edit: $1" ;;
+      *) [[ -z $name ]] || die "unexpected argument: $1"; name=$1 ;;
+    esac
+    shift
+  done
+  require_avd "$name"
+  local pid
+  if pid=$(avd_pid "$name"); then die "'$name' is running (pid $pid); stop it first: avm stop $name"; fi
+  ((given)) || interactive || die "give what to change, e.g. --ram 6 (see: avm help)"
+
+  local cfg cur_cpus cur_ram cur_disk cur_camera cur_keyboard
+  cfg=$(avd_dir "$name")/config.ini
+  cur_cpus=$(conf "$name" hw.cpu.ncore)
+  cur_ram=$(( $(conf "$name" hw.ramSize) / 1024 ))
+  cur_disk=$(disk_gb "$(conf "$name" disk.dataPartition.size)")
+  cur_camera=$(camera_name "$(conf "$name" hw.camera.back)")
+  cur_keyboard=off
+  [[ $(conf "$name" hw.keyboard) == yes ]] && cur_keyboard=on
+
+  # Without options: ask for each value, the current one as default.
+  # With options: change only those.
+  if ((given)); then
+    [[ -n $cpus ]] && { check_cpus "$cpus" || die "invalid CPUs: $cpus"; }
+    [[ -n $ram ]] && { check_ram "$ram" || die "invalid RAM: $ram"; }
+    [[ -n $disk ]] && { check_disk "$disk" || die "invalid data size: $disk"; }
+    [[ -n $camera ]] && { check_camera "$camera" || die "invalid camera: $camera"; }
+    [[ -n $keyboard ]] && { check_onoff "$keyboard" || die "invalid keyboard: $keyboard"; }
+  else
+    resolve cpus "CPUs" "$cur_cpus" check_cpus
+    resolve ram "RAM in GB" "$cur_ram" check_ram
+    resolve disk "User data in GB (applies after a wipe)" "$cur_disk" check_disk
+    resolve camera "Back camera (webcam, emulated, none)" "$cur_camera" check_camera
+    resolve keyboard "Host keyboard (on, off)" "$cur_keyboard" check_onoff
+  fi
+
+  local changes=()
+  [[ -n $cpus && $cpus != "$cur_cpus" ]] && changes+=("CPUs: $cur_cpus -> $cpus")
+  [[ -n $ram && $ram != "$cur_ram" ]] && changes+=("RAM: $cur_ram GB -> $ram GB")
+  [[ -n $disk && $disk != "$cur_disk" ]] && changes+=("Data: $cur_disk GB -> $disk GB")
+  [[ -n $camera && $camera != "$cur_camera" ]] && changes+=("Back camera: $cur_camera -> $camera")
+  [[ -n $keyboard && $keyboard != "$cur_keyboard" ]] && changes+=("Keyboard: $cur_keyboard -> $keyboard")
+  if ((${#changes[@]} == 0)); then say "Nothing to change."; return; fi
+
+  local c
+  for c in "${changes[@]}"; do say "  $c"; done
+  if ((!yes)) && ! ask_yn "Apply?" y; then say "Not changed."; return; fi
+
+  [[ -n $cpus ]] && ini_set "$cfg" hw.cpu.ncore "$cpus"
+  [[ -n $ram ]] && ini_set "$cfg" hw.ramSize "$((ram * 1024))"
+  [[ -n $disk ]] && ini_set "$cfg" disk.dataPartition.size "${disk}G"
+  [[ -n $camera ]] && ini_set "$cfg" hw.camera.back "$(camera_conf "$camera")"
+  [[ -n $keyboard ]] && ini_set "$cfg" hw.keyboard "$([[ $keyboard == on ]] && printf yes || printf no)"
+  say "Changed '$name'; it takes effect at the next start."
+  if [[ -n $disk && $disk != "$cur_disk" ]]; then
+    say "  The data size applies only to a new data image: avm start $name --wipe (erases apps and data)."
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# snapshots
+# ----------------------------------------------------------------------------
+check_tag() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] ||
+    die "snapshot names use up to 64 letters, digits, '.', '_' or '-'"
+}
+
+cmd_snapshot() {
+  local name=${1:-}
+  (($#)) && shift
+  local sub=${1:-list}
+  (($#)) && shift
+  require_avd "$name"
+  local dir serial tag yes=0
+  dir=$(avd_dir "$name")
+
+  case $sub in
+    list|ls)
+      (($# == 0)) || die "usage: avm snapshot <name> list"
+      local tags=() t
+      mapfile -t tags < <(snapshot_names "$name")
+      if ((${#tags[@]} == 0)); then say "'$name' has no snapshots. Take one with: avm snapshot $name create"; return; fi
+      printf '%-24s %8s  %s\n' SNAPSHOT SIZE TAKEN
+      for t in "${tags[@]}"; do
+        printf '%-24s %8s  %s\n' "$t" "$(disk_used "$dir/snapshots/$t")" \
+          "$(date -r "$dir/snapshots/$t" '+%Y-%m-%d %H:%M')$([[ $t == default_boot ]] && printf '  (quick boot, saved by stop)')"
+      done ;;
+    create|save)
+      tag=${1:-$(date +%Y%m%d-%H%M%S)}
+      check_tag "$tag"
+      need adb
+      serial=$(require_serial "$name")
+      [[ ! -d $dir/snapshots/$tag ]] || die "'$name' already has a snapshot '$tag'"
+      say "Taking snapshot '$tag' of '$name'..."
+      emu "$serial" 300 avd snapshot save "$tag" ||
+        die "the emulator did not take the snapshot (see: $dir/avm.log)"
+      timeout 60 "$ADB" -s "$serial" wait-for-device 2>/dev/null || true
+      say "Took '$tag'. Go back to it with: avm snapshot $name load $tag" ;;
+    load|revert)
+      (($# == 1)) || die "usage: avm snapshot <name> load <snapshot>"
+      tag=$1
+      check_tag "$tag"
+      [[ -d $dir/snapshots/$tag ]] || die "'$name' has no snapshot '$tag' (see: avm snapshot $name list)"
+      need adb
+      serial=$(require_serial "$name")
+      emu "$serial" 300 avd snapshot load "$tag" ||
+        die "the emulator did not load the snapshot (see: $dir/avm.log)"
+      timeout 60 "$ADB" -s "$serial" wait-for-device 2>/dev/null || true
+      say "'$name' is back at '$tag'." ;;
+    delete|rm)
+      tag=""
+      while (($#)); do
+        case $1 in
+          --yes|-y) yes=1 ;;
+          -*) die "unknown option for snapshot delete: $1" ;;
+          *) [[ -z $tag ]] || die "unexpected argument: $1"; tag=$1 ;;
+        esac
+        shift
+      done
+      [[ -n $tag ]] || die "usage: avm snapshot <name> delete <snapshot> [--yes]"
+      check_tag "$tag"
+      [[ -d $dir/snapshots/$tag ]] || die "'$name' has no snapshot '$tag'"
+      if ((!yes)) && ! ask_yn "Delete snapshot '$tag' of '$name'?" n; then say "Not deleted."; return; fi
+      if serial=$(avd_serial "$name" 2>/dev/null); then
+        emu "$serial" 60 avd snapshot delete "$tag" || true
+      fi
+      rm -rf -- "${dir:?}/snapshots/$tag"
+      say "Deleted snapshot '$tag'." ;;
+    *) die "unknown snapshot command: $sub (list, create, load, delete)" ;;
+  esac
+}
+
+# ----------------------------------------------------------------------------
+# images / devices
+# ----------------------------------------------------------------------------
+cmd_images() {
+  local all=0
+  case ${1:-} in
+    "") ;;
+    --all|-a) all=1 ;;
+    *) die "usage: avm images [--all]" ;;
+  esac
+  local installed=() i
+  mapfile -t installed < <(installed_images | sort -V)
+  if ((!all)); then
+    if ((${#installed[@]} == 0)); then
+      say "No system images installed. See what can be downloaded: avm images --all"
+      return
+    fi
+    for i in "${installed[@]}"; do printf '%-48s %s\n' "$i" "$(android_version "$i")"; done
+    say ""
+    say "More to download: avm images --all (create downloads the one it uses)"
+    return
+  fi
+  say "Reading the SDK repository..."
+  local avail=()
+  mapfile -t avail < <(available_images)
+  for i in "${avail[@]}"; do
+    printf '%-48s %s\n' "$i" "$(image_installed "$i" && printf installed)"
+  done
+}
+
+cmd_devices() {
+  (($# == 0)) || die "devices takes no arguments"
+  need avdmanager
+  "$AVDMANAGER" list device 2>/dev/null | awk '
+    /^id: / { id = $0; sub(/^id: [0-9]+ or "/, "", id); sub(/"$/, "", id) }
+    /^[ \t]+Name: / { n = $0; sub(/^[ \t]+Name: /, "", n) }
+    /^[ \t]+OEM : / { oem = $0; sub(/^[ \t]+OEM : /, "", oem) }
+    /^---/ { if (id != "") printf "%-28s %s (%s)\n", id, n, oem; id = "" }
+    END { if (id != "") printf "%-28s %s (%s)\n", id, n, oem }'
+}
+
+main() {
+  set -euo pipefail
+  ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3))) ||
+    die "bash 4.3 or newer is required"
+
+  local cmd=${1:-help}
+  (($#)) && shift
+  case $cmd in
+    create)  cmd_create "$@" ;;
+    start)   cmd_start "$@" ;;
+    stop)    cmd_stop "$@" ;;
+    status)  cmd_status "$@" ;;
+    list|ls) cmd_list "$@" ;;
+    info)    cmd_info "$@" ;;
+    delete|rm) cmd_delete "$@" ;;
+    edit)    cmd_edit "$@" ;;
+    view)    cmd_view "$@" ;;
+    serial)  cmd_serial "$@" ;;
+    shell)   cmd_shell "$@" ;;
+    adb)     cmd_adb "$@" ;;
+    snapshot|snap) cmd_snapshot "$@" ;;
+    images)  cmd_images "$@" ;;
+    devices) cmd_devices "$@" ;;
+    help|-h|--help) usage ;;
+    version|--version) say "avm $AVM_VERSION" ;;
+    *) die "unknown command: $cmd (see: avm help)" ;;
+  esac
+}
+
+# Run only when executed, so the file can also be sourced (e.g. for testing).
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
