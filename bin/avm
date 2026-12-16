@@ -260,7 +260,7 @@ need() {
         [[ -x $EMULATOR ]] && continue
         [[ -x $SDKMANAGER ]] || die "the Android emulator is not installed, nor sdkmanager to install it"
         if ask_yn "The Android emulator is not installed. Install it now (about 400 MB)?" n; then
-          yes | "$SDKMANAGER" --install emulator >/dev/null || die "could not install the emulator"
+          sdk_install emulator || die "could not install the emulator"
           [[ -x $EMULATOR ]] || die "the emulator was not installed at $EMULATOR"
         else
           die "install it with: sdkmanager emulator"
@@ -304,10 +304,11 @@ available_images() {
     need sdkmanager
     local abi
     abi=$(host_abi)
+    # Old sdkmanager prints "system-images;android-36;google_apis;x86_64 | ...",
+    # cmdline-tools 24+ (a wrapper over `android sdk`) "system-images/android-36/google_apis/x86_64  ..."
     AVAILABLE_IMAGES=$("$SDKMANAGER" --list 2>/dev/null |
-      awk -v abi="$abi" -F'[;| ]+' '
-        { sub(/^[ \t]+/, "") }
-        /^system-images;/ { split($0, p, /[ \t|]+/); split(p[1], f, ";"); if (f[4] == abi) print f[2] "/" f[3] }' |
+      awk -v abi="$abi" '
+        $1 ~ /^system-images[;\/]/ { n = split($1, f, /[;\/]/); if (n == 4 && f[4] == abi) print f[2] "/" f[3] }' |
       sort -u -V) || die "sdkmanager could not list system images"
   fi
   printf '%s\n' "$AVAILABLE_IMAGES"
@@ -317,6 +318,30 @@ image_package() { printf 'system-images;%s;%s' "${1/\//;}" "$(host_abi)"; }
 
 # stable_image: an image of a released Android version (no beta, preview or canary)
 stable_image() { [[ $1 =~ ^android-[0-9]+(\.[0-9]+)?/ ]]; }
+
+# sdk_install <package> [image]: install an SDK package, answering yes to licenses.
+# cmdline-tools 24+ ship the `android` CLI, whose sdkmanager wrapper silently
+# skips beta and canary packages (and exits 0) unless asked for them.
+# Input comes from < <(yes), not a pipe: with pipefail, yes dying of SIGPIPE
+# would fail an install that worked.
+sdk_install() {
+  local pkg=$1 img=${2:-} flags=() android=$SDK/cmdline-tools/latest/bin/android
+  if [[ -n $img ]] && ! stable_image "$img"; then
+    case ${img,,} in
+      android-canary*) flags=(--canary) ;;
+      *) flags=(--beta) ;;
+    esac
+  fi
+  if [[ -x $android ]]; then
+    "$android" sdk install "${flags[@]}" "$pkg" >/dev/null < <(yes)
+  else
+    case ${flags[0]:-} in
+      --canary) flags=(--channel=3) ;;
+      --beta) flags=(--channel=1) ;;
+    esac
+    "$SDKMANAGER" --install "${flags[@]}" "$pkg" >/dev/null < <(yes)
+  fi
+}
 
 # default_image: the newest stable Google Play image, installed if possible
 default_image() {
@@ -593,7 +618,7 @@ cmd_create() {
   pkg=$(image_package "$image")
   if ((install)); then
     say "Downloading $pkg..."
-    yes | "$SDKMANAGER" --install "$pkg" >/dev/null || die "could not install $pkg"
+    sdk_install "$pkg" "$image" || die "could not install $pkg"
     image_installed "$image" || die "$pkg did not install"
   fi
 
