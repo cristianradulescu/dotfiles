@@ -4,6 +4,8 @@
 -- whitespace to determine whether the file uses tabs or spaces, and (for
 -- spaces) what the indent width is. All settings are applied buffer-locally
 -- so they don't affect the global defaults set in options.lua.
+-- Sets b:indent_detected on success, so that ftplugins (which run later) can
+-- provide per-language defaults without overriding the detected style.
 -- ============================================================================
 local indent_detect_group = vim.api.nvim_create_augroup("IndentDetect", { clear = true })
 vim.api.nvim_create_autocmd("BufReadPost", {
@@ -31,9 +33,12 @@ vim.api.nvim_create_autocmd("BufReadPost", {
         break
       end
 
-      -- Collect the length of leading spaces on this line
+      -- Collect the length of leading spaces on this line. Docblock lines
+      -- (" * foo") are skipped: they sit one column past the real indent and
+      -- would always bring the GCD below down to 1.
       local spaces = line:match("^( +)")
-      if spaces then
+      local is_docblock = spaces and #spaces % 2 == 1 and line:match("^ +%*")
+      if spaces and not is_docblock then
         space_counts[#space_counts + 1] = #spaces
       end
     end
@@ -42,6 +47,7 @@ vim.api.nvim_create_autocmd("BufReadPost", {
       -- Tab-indented file: disable expandtab and let shiftwidth=0 defer to tabstop
       vim.bo[buf].expandtab = false
       vim.bo[buf].shiftwidth = 0 -- 0 means "use tabstop value"
+      vim.b[buf].indent_detected = true
       return
     end
 
@@ -80,6 +86,7 @@ vim.api.nvim_create_autocmd("BufReadPost", {
     vim.bo[buf].shiftwidth = indent_width
     vim.bo[buf].tabstop = indent_width
     vim.bo[buf].softtabstop = indent_width
+    vim.b[buf].indent_detected = true
   end,
 })
 
