@@ -22,6 +22,18 @@ vim.g.fileexplorer = "NeoTree"
 vim.g.php_lsp = { "phpactor" }
 
 -- ============================================================================
+-- Project-local configuration
+-- Run the .nvim.lua found in the current directory or its parents, after this
+-- config. Neovim ignores the file until it is trusted: open it and run :trust,
+-- again after every change. Used for settings that are only safe in projects I
+-- trust, e.g. letting symfony_lsp run the application without asking:
+--   vim.lsp.config("symfony_lsp", { init_options = { workspaceTrust = true } })
+-- The feature flags above are already read by then, so they can't be set there;
+-- use vim.lsp.enable() to switch servers.
+-- ============================================================================
+vim.opt.exrc = true
+
+-- ============================================================================
 -- UI
 -- ============================================================================
 
