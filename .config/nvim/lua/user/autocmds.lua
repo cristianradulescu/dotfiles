@@ -163,9 +163,11 @@ vim.api.nvim_create_autocmd("BufReadPost", {
 
 -- ============================================================================
 -- SimpleSession — lightweight per-directory session management
--- Session files are saved to <cwd>/.nvim/session.vim so each project has
--- its own session. The session is restored automatically when Neovim is
--- opened in the same directory with no explicit file arguments.
+-- Each directory has its own session file in ~/.local/state/nvim/sessions,
+-- named after its path (/ becomes %). The session is restored automatically
+-- when Neovim is opened in the same directory with no explicit file arguments.
+-- The files are not kept in the project: a session is a script, so a cloned
+-- repository could ship one and have it run on start.
 -- The saved items are controlled by vim.opt.sessionoptions in options.lua.
 -- ============================================================================
 --
@@ -186,6 +188,12 @@ vim.api.nvim_create_autocmd("BufReadPost", {
 --     be known: treat it as one-off so it can't clobber the project session.
 local session_group = vim.api.nvim_create_augroup("SimpleSession", { clear = true })
 
+local session_dir = vim.fn.stdpath("state") .. "/sessions"
+
+local function session_file()
+  return session_dir .. "/" .. vim.fn.getcwd():gsub("/", "%%") .. ".vim"
+end
+
 -- Decided once at startup: the argument list can change later (:args, :next).
 if vim.fn.argc(-1) > 0 or vim.v.startreason == "restart!" then
   vim.g.SimpleSessionSkip = 1
@@ -201,14 +209,9 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
       return
     end
 
-    local session_dir = vim.fn.getcwd() .. "/.nvim"
-    local session_file = session_dir .. "/session.vim"
+    vim.fn.mkdir(session_dir, "p")
 
-    if vim.fn.isdirectory(session_dir) == 0 then
-      vim.fn.mkdir(session_dir, "p")
-    end
-
-    local ok, err = pcall(vim.cmd, "mksession! " .. vim.fn.fnameescape(session_file))
+    local ok, err = pcall(vim.cmd, "mksession! " .. vim.fn.fnameescape(session_file()))
     if not ok then
       vim.notify("Failed to save session: " .. tostring(err), vim.log.levels.ERROR)
     end
@@ -226,9 +229,9 @@ vim.api.nvim_create_autocmd("VimEnter", {
       return
     end
 
-    local session_file = vim.fn.getcwd() .. "/.nvim/session.vim"
-    if vim.fn.filereadable(session_file) == 1 then
-      local ok, err = pcall(vim.cmd, "source " .. vim.fn.fnameescape(session_file))
+    local file = session_file()
+    if vim.fn.filereadable(file) == 1 then
+      local ok, err = pcall(vim.cmd, "source " .. vim.fn.fnameescape(file))
       if not ok then
         vim.notify("Failed to load session: " .. tostring(err), vim.log.levels.WARN)
       end
