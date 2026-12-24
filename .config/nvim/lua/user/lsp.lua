@@ -55,7 +55,8 @@ vim.lsp.enable({
   "rust_analyzer",
   "php-diagls",
   "basedpyright",  -- Python: types, hover, navigation
-  "ruff",          -- Python: lint, format, imports
+  "ruff",       -- Python: lint, format, imports
+  "symfony_lsp",  -- Symfony: services, routes, Twig templates; next to a PHP server
 })
 
 -- Kotlin: only on machines with the Android setup (install/optional/android.sh)

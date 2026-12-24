@@ -30,6 +30,25 @@ lsp_link_node_servers() {
   done
 }
 
+# Symfony language server, built from source. Called on install and update, so
+# existing machines get it on their next update. The parser extension is rebuilt
+# every time: it only loads in the PHP version it was built with.
+lsp_symfony() {
+  if ! php -r 'exit(PHP_VERSION_ID >= 80401 ? 0 : 1);' 2>/dev/null; then
+    log_info "Symfony Language Server needs PHP 8.4.1+, skipping"
+    return 0
+  fi
+
+  # phpize, for the tree-sitter extension
+  is_installed phpize || sudo apt install -y php-dev
+
+  lsp_clone_or_pull https://github.com/symfony/language-tools ~/lsp/language-tools \
+    && composer install --no-dev --optimize-autoloader \
+    && composer tree-sitter:build \
+    && ln -sf ~/lsp/language-tools/bin/symfony-lsp ~/lsp/bin/
+  cd ~
+}
+
 lsp_install() {
   mkdir -p ~/lsp/bin
 
@@ -39,6 +58,10 @@ lsp_install() {
   composer install --no-dev --optimize-autoloader
   ln -sf ~/lsp/phpactor/bin/phpactor ~/lsp/bin/
   cd ~
+
+  # [LSP] Symfony
+  section "Installing Symfony Language Server..."
+  lsp_symfony
 
   # [LSP] LuaLS
   section "Installing Lua Language Server..."
@@ -127,6 +150,9 @@ lsp_update() {
   # Git-based servers: pull + rebuild
   section "Updating Phpactor..."
   cd ~/lsp/phpactor && git pull && composer install --no-dev --optimize-autoloader && cd ~
+
+  section "Updating Symfony Language Server..."
+  lsp_symfony
 
   section "Updating YAML Language Server..."
   cd ~/lsp/yaml-language-server && git pull && npm install && npm run build && cd ~
