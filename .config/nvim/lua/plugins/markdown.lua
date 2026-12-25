@@ -8,8 +8,13 @@
 return {
   {
     "MeanderingProgrammer/render-markdown.nvim",
-    opts = {},
-    ft   = { "markdown", "blink-cmp-documentation" },
+    opts = {
+      enabled = false,
+      -- Keep Neovim's own hiding of the ``` lines in popups. The plugin turns it
+      -- off when it loads, even while its rendering is disabled.
+      patterns = { markdown = { disable = false } },
+    },
+    ft = { "markdown", "blink-cmp-documentation" },
 
     keys = {
       {
