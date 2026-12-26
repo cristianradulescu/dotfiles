@@ -17,7 +17,7 @@ base_install() {
     curl wget \
     mc ranger \
     htop \
-    ripgrep fd-find tree pv \
+    ripgrep fd-find tree pv git-delta \
     jq xq \
     shellcheck shfmt \
     unzip \
