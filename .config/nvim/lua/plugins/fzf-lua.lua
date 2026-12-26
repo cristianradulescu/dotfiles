@@ -3,8 +3,6 @@
 --
 -- All picker keymaps are registered through user.keymaps-picker so that the
 -- same logical bindings work regardless of which picker backend is active.
--- The only fzf-lua-specific keymap added here is <leader>sw (grep visual
--- selection), which has no picker-agnostic abstraction.
 --
 -- ui_select overrides vim.ui.select so that code actions and other
 -- select prompts also use fzf-lua's floating window.
@@ -14,11 +12,36 @@ return {
     return vim.g.picker == "FzfLua"
   end,
   opts = {
+    -- Defaults for every picker; the ones below only override what differs.
+    winopts = {
+      -- Preview below the list, so both have the full width: long paths, grep
+      -- matches and diagnostic messages stay readable.
+      preview = { layout = "vertical" },
+
+      -- terminal.lua maps <C-h/j/k/l> in every terminal buffer to jump between
+      -- splits, which would leave the picker open and unfocused. Send the keys
+      -- to fzf instead (<C-j>/<C-k> move down/up in the list).
+      on_create = function(e)
+        for _, key in ipairs({ "<C-h>", "<C-j>", "<C-k>", "<C-l>" }) do
+          vim.keymap.set("t", key, key, { buf = e.bufnr, nowait = true })
+        end
+      end,
+    },
+
+    -- <C-q> sends all the results to the quickfix list (<A-q> only the ones
+    -- selected with <Tab>). With a single result it opens the file.
+    -- The leading `true` keeps fzf-lua's default binds.
+    keymap = {
+      fzf = { true, ["ctrl-q"] = "select-all+accept" },
+    },
+
     -- Recent files: hide the preview panel (speeds up the picker) and limit
-    -- results to files under the current working directory.
+    -- results to files under the current working directory. Include the files
+    -- opened since Neovim started, which are left out by default.
     oldfiles = {
       winopts = { preview = { hidden = true } },
       cwd_only = true,
+      include_current_session = true,
     },
 
     -- File picker: hide preview by default; show full relative paths.
@@ -33,24 +56,30 @@ return {
       cwd_only = true,
     },
 
-    -- Grep: use a vertical split layout so the preview window has more height.
-    -- Case-insensitive by default (mirrors vim's ignorecase option).
-    -- Show line and column numbers in the preview (mirrors vim's number and relativenumber options).
-    grep = {
-      winopts  = { preview = { layout = "vertical" } },
-      rg_opts  = "--ignore-case --column --line-number",
+    -- Grep: fzf-lua's own rg_opts are used. Setting rg_opts replaces them all,
+    -- including the `-e` that lets a query start with a dash ("->findBy") and
+    -- --smart-case (mirrors vim's ignorecase + smartcase options).
+    -- Live grep takes globs after " -- ", e.g. "findBy -- *.php !tests/".
+
+    -- Git status: preview on the right. The file list is narrow, and the diff
+    -- gets the full height.
+    git = {
+      status = {
+        winopts = { preview = { layout = "horizontal" } },
+      },
     },
 
-    -- Diagnostics: vertical layout to see the full diagnostic message.
-    diagnostics = {
-      winopts = { preview = { layout = "vertical" } },
-    },
-
-    -- LSP pickers: vertical layout for definitions/references/implementations.
+    -- LSP pickers.
     -- Code actions use the `delta` pager for syntax-highlighted diffs when
     -- delta is installed; falls back to the default previewer otherwise.
+    -- Workspace symbols: match the query against the symbol only. By default fzf
+    -- searches the file path too, and scrolls the line to a match in the path, which
+    -- cuts off the name ("··ruct" for "__construct"). Only used after <C-g>
+    -- switches from the live query to fuzzy search.
     lsp = {
-      winopts = { preview = { layout = "vertical" } },
+      workspace_symbols = {
+        fzf_opts = { ["--nth"] = "1" },
+      },
       code_actions = {
         previewer = vim.fn.executable("delta") == 1 and "codeaction_native" or nil,
       },
@@ -83,11 +112,7 @@ return {
           -- preview pane, capped at 80 % of the screen.
           height  = math.floor(math.min(vim.o.lines * 0.8 - 16, #items + 4) + 0.5) + 16,
           width   = 0.5,
-          -- Same layout either way; with vtsls attached to the buffer the
-          -- preview pane starts hidden (fzf's preview toggle shows it).
-          preview = not vim.tbl_isempty(vim.lsp.get_clients({ bufnr = 0, name = "vtsls" }))
-            and { layout = "vertical", vertical = "down:15,border-top", hidden = "hidden" }
-            or  { layout = "vertical", vertical = "down:15,border-top" },
+          preview = { layout = "vertical", vertical = "down:15,border-top" },
         },
       } or fzf_opts.preview_item ~= nil and {
         -- Prompts that offer a preview (vim.ui.select's `preview_item`, e.g.
@@ -119,27 +144,29 @@ return {
       local keymaps = require("user.keymaps-picker")
       keymaps.oldfiles(fzflua, "oldfiles", {})
       keymaps.buffers(fzflua, "buffers", {})
-      keymaps.lines(fzflua, "lines", {})
+      keymaps.lines(fzflua, "blines", {})
       keymaps.files(fzflua, "files", {})
       keymaps.marks(fzflua, "marks", {})
       keymaps.help(fzflua, "helptags", {})
       keymaps.keymaps(fzflua, "keymaps", {})
       keymaps.search_cword(fzflua, "grep_cword", {})
-      keymaps.search_word(fzflua, "grep", {})
+      keymaps.search_selection(fzflua, "grep_visual", {})
+      keymaps.search_word(fzflua, "live_grep", {})
       keymaps.search_diagnostics(fzflua, "diagnostics_document", {})
+      keymaps.search_workspace_diagnostics(fzflua, "diagnostics_workspace", {})
       keymaps.search_resume(fzflua, "resume", {})
       keymaps.search_document_symbols(fzflua, "lsp_document_symbols", {})
-      keymaps.search_workspace_symbols(fzflua, "lsp_workspace_symbols", {})
+      -- Live: the server is asked again for every query. The non-live picker
+      -- filters the answer to an empty one, which phpactor cuts at 250 symbols.
+      keymaps.search_workspace_symbols(fzflua, "lsp_live_workspace_symbols", {})
       keymaps.goto_definition(fzflua, "lsp_definitions", {})
       keymaps.goto_references(fzflua, "lsp_references", {})
       keymaps.goto_implementation(fzflua, "lsp_implementations", {})
       keymaps.goto_typedef(fzflua, "lsp_typedefs", {})
-      keymaps.code_action(fzflua, "lsp_code_actions", {})
-
-      -- Grep the current visual selection (no picker-agnostic abstraction exists)
-      vim.keymap.set("v", "<leader>sw", function()
-        fzflua.grep_visual()
-      end, { desc = "Search current selection" })
+      -- No picker: vim.lsp.buf.code_action() goes through ui_select above and gets
+      -- its compact window. fzf-lua's lsp_code_actions would override that size.
+      keymaps.code_action(nil)
+      keymaps.git_status(fzflua, "git_status", {})
     end
   end,
 }

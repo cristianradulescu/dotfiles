@@ -21,9 +21,10 @@
 --   <leader>sm       search marks
 --   <leader>sh       search help tags
 --   <leader>sk       search keymaps
---   <leader>sw       search word under cursor (normal + visual)
+--   <leader>sw       search word under cursor (normal) / selection (visual)
 --   <leader>sg       grep / search by pattern
 --   <leader>sd       search document diagnostics
+--   <leader>sD       search workspace diagnostics
 --   <leader>sr       resume last search
 --   <leader>ss       search document symbols (LSP)
 --   <leader>sc       search workspace symbols (LSP)
@@ -34,6 +35,7 @@
 --   (grr/gri/grt replace Neovim 0.12's built-in LSP defaults of the same
 --   names; a bare `gr` would be ambiguous with them and wait timeoutlen)
 --   <leader>ca       code actions (LSP, or vim.lsp.buf.code_action fallback)
+--   <leader>gs       git status (changed files)
 
 local M = {}
 
@@ -53,7 +55,7 @@ end
 
 --- Fuzzy search lines in the current buffer.
 function M.lines(picker, picker_func, picker_func_params)
-  vim.keymap.set("n", "<leader>/", function()
+    vim.keymap.set("n", "<leader>/", function()
     picker[picker_func](picker_func_params)
   end, { desc = "Fuzzily search in current buffer" })
 end
@@ -86,11 +88,18 @@ function M.keymaps(picker, picker_func, picker_func_params)
   end, { desc = "Search keymaps" })
 end
 
---- Search for the word under the cursor (normal and visual mode).
+--- Search for the word under the cursor.
 function M.search_cword(picker, picker_func, picker_func_params)
-  vim.keymap.set({ "n", "x" }, "<leader>sw", function()
+  vim.keymap.set("n", "<leader>sw", function()
     picker[picker_func](picker_func_params)
   end, { desc = "Search current word" })
+end
+
+--- Search for the current visual selection.
+function M.search_selection(picker, picker_func, picker_func_params)
+  vim.keymap.set("x", "<leader>sw", function()
+    picker[picker_func](picker_func_params)
+  end, { desc = "Search current selection" })
 end
 
 --- Open a grep/live-grep prompt.
@@ -105,6 +114,13 @@ function M.search_diagnostics(picker, picker_func, picker_func_params)
   vim.keymap.set("n", "<leader>sd", function()
     picker[picker_func](picker_func_params)
   end, { desc = "Search diagnostics" })
+end
+
+--- Search diagnostics for the whole workspace (as far as the servers report them).
+function M.search_workspace_diagnostics(picker, picker_func, picker_func_params)
+  vim.keymap.set("n", "<leader>sD", function()
+    picker[picker_func](picker_func_params)
+  end, { desc = "Search workspace diagnostics" })
 end
 
 --- Resume the last picker search session.
@@ -167,6 +183,13 @@ function M.code_action(picker, picker_func, picker_func_params)
       picker[picker_func](picker_func_params)
     end
   end, { desc = "Code actions" })
+end
+
+--- List the files changed in git.
+function M.git_status(picker, picker_func, picker_func_params)
+  vim.keymap.set("n", "<leader>gs", function()
+    picker[picker_func](picker_func_params)
+  end, { desc = "Git status" })
 end
 
 return M
