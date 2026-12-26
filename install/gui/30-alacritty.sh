@@ -45,13 +45,15 @@ EOF
 }
 
 alacritty_install() {
-  alacritty_build_install "$(github_latest alacritty/alacritty)"
+  local latest
+  latest="$(github_latest alacritty/alacritty)" || return 1
+  alacritty_build_install "$latest"
 }
 
 alacritty_update() {
   local installed latest
   installed="$(alacritty_installed_version)"
-  latest="$(github_latest alacritty/alacritty)"
+  latest="$(github_latest alacritty/alacritty)" || return 1
 
   if [ -z "$installed" ]; then
     echo "$PACKAGE_NAME is not installed, skipping"

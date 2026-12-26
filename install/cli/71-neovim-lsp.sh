@@ -66,12 +66,13 @@ lsp_install() {
   # [LSP] LuaLS
   section "Installing Lua Language Server..."
   local LUALS_VERSION
-  LUALS_VERSION=$(github_latest LuaLS/lua-language-server)
-  curl -sLo /tmp/luals.tar.gz "https://github.com/LuaLS/lua-language-server/releases/download/${LUALS_VERSION}/lua-language-server-${LUALS_VERSION}-linux-x64.tar.gz"
-  mkdir -p ~/lsp/lua-language-server
-  tar xfp /tmp/luals.tar.gz -C ~/lsp/lua-language-server
-  ln -sf ~/lsp/lua-language-server/bin/lua-language-server ~/lsp/bin/
-  rm -f /tmp/luals.tar.gz
+  if LUALS_VERSION=$(github_latest LuaLS/lua-language-server); then
+    curl -sLo /tmp/luals.tar.gz "https://github.com/LuaLS/lua-language-server/releases/download/${LUALS_VERSION}/lua-language-server-${LUALS_VERSION}-linux-x64.tar.gz"
+    mkdir -p ~/lsp/lua-language-server
+    tar xfp /tmp/luals.tar.gz -C ~/lsp/lua-language-server
+    ln -sf ~/lsp/lua-language-server/bin/lua-language-server ~/lsp/bin/
+    rm -f /tmp/luals.tar.gz
+  fi
 
   # [LSP] Node-based language servers
   section "Installing Node-based language servers..."
@@ -99,11 +100,12 @@ lsp_install() {
   # [LSP] lemminx (XML)
   section "Installing XML Language Server..."
   local LEMMINX_VERSION
-  LEMMINX_VERSION=$(github_latest redhat-developer/vscode-xml)
-  curl -sLo /tmp/lemminx.zip "https://github.com/redhat-developer/vscode-xml/releases/download/${LEMMINX_VERSION}/lemminx-linux-x86_64.zip"
-  mkdir -p ~/lsp/lemminx && unzip -o /tmp/lemminx.zip -d ~/lsp/lemminx
-  rm -f /tmp/lemminx.zip
-  ln -sf ~/lsp/lemminx/lemminx-linux-x86_64 ~/lsp/bin/lemminx
+  if LEMMINX_VERSION=$(github_latest redhat-developer/vscode-xml); then
+    curl -sLo /tmp/lemminx.zip "https://github.com/redhat-developer/vscode-xml/releases/download/${LEMMINX_VERSION}/lemminx-linux-x86_64.zip"
+    mkdir -p ~/lsp/lemminx && unzip -o /tmp/lemminx.zip -d ~/lsp/lemminx
+    rm -f /tmp/lemminx.zip
+    ln -sf ~/lsp/lemminx/lemminx-linux-x86_64 ~/lsp/bin/lemminx
+  fi
 
   # [LSP] php-diagls
   section "Installing PHP Diagnostics Language Server..."
@@ -115,12 +117,13 @@ lsp_install() {
   # [LSP] phpantom
   section "Installing phpantom Language Server..."
   local PHPANTOM_VERSION
-  PHPANTOM_VERSION=$(github_latest PHPantom-dev/phpantom_lsp)
-  curl -sLo /tmp/phpantom.tar.gz "https://github.com/PHPantom-dev/phpantom_lsp/releases/download/${PHPANTOM_VERSION}/phpantom_lsp-x86_64-unknown-linux-gnu.tar.gz"
-  mkdir -p ~/lsp/phpantom
-  tar xfp /tmp/phpantom.tar.gz -C ~/lsp/phpantom
-  ln -sf ~/lsp/phpantom/phpantom_lsp ~/lsp/bin/
-  rm -f /tmp/phpantom.tar.gz
+  if PHPANTOM_VERSION=$(github_latest PHPantom-dev/phpantom_lsp); then
+    curl -sLo /tmp/phpantom.tar.gz "https://github.com/PHPantom-dev/phpantom_lsp/releases/download/${PHPANTOM_VERSION}/phpantom_lsp-x86_64-unknown-linux-gnu.tar.gz"
+    mkdir -p ~/lsp/phpantom
+    tar xfp /tmp/phpantom.tar.gz -C ~/lsp/phpantom
+    ln -sf ~/lsp/phpantom/phpantom_lsp ~/lsp/bin/
+    rm -f /tmp/phpantom.tar.gz
+  fi
 
 
   # [LSP] Python: basedpyright (types) + ruff (lint, format, imports)
@@ -163,28 +166,31 @@ lsp_update() {
   # LuaLS: re-download latest
   section "Updating Lua Language Server..."
   local LUALS_VERSION
-  LUALS_VERSION=$(github_latest LuaLS/lua-language-server)
-  curl -sLo /tmp/luals.tar.gz "https://github.com/LuaLS/lua-language-server/releases/download/${LUALS_VERSION}/lua-language-server-${LUALS_VERSION}-linux-x64.tar.gz"
-  mkdir -p ~/lsp/lua-language-server
-  tar xfp /tmp/luals.tar.gz -C ~/lsp/lua-language-server
-  rm -f /tmp/luals.tar.gz
+  if LUALS_VERSION=$(github_latest LuaLS/lua-language-server); then
+    curl -sLo /tmp/luals.tar.gz "https://github.com/LuaLS/lua-language-server/releases/download/${LUALS_VERSION}/lua-language-server-${LUALS_VERSION}-linux-x64.tar.gz"
+    mkdir -p ~/lsp/lua-language-server
+    tar xfp /tmp/luals.tar.gz -C ~/lsp/lua-language-server
+    rm -f /tmp/luals.tar.gz
+  fi
 
   # lemminx: re-download latest
   section "Updating XML Language Server..."
   local LEMMINX_VERSION
-  LEMMINX_VERSION=$(github_latest redhat-developer/vscode-xml)
-  curl -sLo /tmp/lemminx.zip "https://github.com/redhat-developer/vscode-xml/releases/download/${LEMMINX_VERSION}/lemminx-linux-x86_64.zip"
-  mkdir -p ~/lsp/lemminx
-  unzip -o /tmp/lemminx.zip -d ~/lsp/lemminx/
-  rm -f /tmp/lemminx.zip
+  if LEMMINX_VERSION=$(github_latest redhat-developer/vscode-xml); then
+    curl -sLo /tmp/lemminx.zip "https://github.com/redhat-developer/vscode-xml/releases/download/${LEMMINX_VERSION}/lemminx-linux-x86_64.zip"
+    mkdir -p ~/lsp/lemminx
+    unzip -o /tmp/lemminx.zip -d ~/lsp/lemminx/
+    rm -f /tmp/lemminx.zip
+  fi
 
   # [LSP] phpantom
   section "Updating phpantom Language Server..."
   local PHPANTOM_VERSION
-  PHPANTOM_VERSION=$(github_latest PHPantom-dev/phpantom_lsp)
-  curl -sLo /tmp/phpantom.tar.gz "https://github.com/PHPantom-dev/phpantom_lsp/releases/download/${PHPANTOM_VERSION}/phpantom_lsp-x86_64-unknown-linux-gnu.tar.gz"
-  tar xfp /tmp/phpantom.tar.gz -C ~/lsp/phpantom
-  rm -f /tmp/phpantom.tar.gz
+  if PHPANTOM_VERSION=$(github_latest PHPantom-dev/phpantom_lsp); then
+    curl -sLo /tmp/phpantom.tar.gz "https://github.com/PHPantom-dev/phpantom_lsp/releases/download/${PHPANTOM_VERSION}/phpantom_lsp-x86_64-unknown-linux-gnu.tar.gz"
+    tar xfp /tmp/phpantom.tar.gz -C ~/lsp/phpantom
+    rm -f /tmp/phpantom.tar.gz
+  fi
 
   # Node-based servers: npm update
   section "Updating Node-based language servers..."

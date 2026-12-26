@@ -27,13 +27,15 @@ grabnotate_build_install() {
 }
 
 grabnotate_install() {
-  grabnotate_build_install "$(github_latest cristianradulescu/grabnotate)"
+  local latest
+  latest="$(github_latest cristianradulescu/grabnotate)" || return 1
+  grabnotate_build_install "$latest"
 }
 
 grabnotate_update() {
   local installed latest
   installed="$(grabnotate_installed_version)"
-  latest="$(github_latest cristianradulescu/grabnotate)"
+  latest="$(github_latest cristianradulescu/grabnotate)" || return 1
 
   if [ -z "$installed" ]; then
     echo "$PACKAGE_NAME is not installed, skipping"

@@ -16,11 +16,15 @@ bazecor_download_install() {
 }
 
 bazecor_install() {
-  bazecor_download_install "$(github_latest DygmaLab/Bazecor)"
+  local latest
+  latest="$(github_latest DygmaLab/Bazecor)" || return 1
+  bazecor_download_install "$latest"
 }
 
 bazecor_update() {
-  bazecor_download_install "$(github_latest DygmaLab/Bazecor)"
+  local latest
+  latest="$(github_latest DygmaLab/Bazecor)" || return 1
+  bazecor_download_install "$latest"
 }
 
 main() {

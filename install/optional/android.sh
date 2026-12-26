@@ -80,7 +80,7 @@ httptoolkit_download_install() {
 
 httptoolkit_install() {
   local latest
-  latest="$(github_latest httptoolkit/httptoolkit-desktop)"
+  latest="$(github_latest httptoolkit/httptoolkit-desktop)" || return 1
   echo "Installing HTTP Toolkit $latest..."
   httptoolkit_download_install "$latest"
 }
@@ -92,10 +92,8 @@ httptoolkit_update() {
     echo "HTTP Toolkit is not installed, skipping"
     return
   fi
-  latest="$(github_latest httptoolkit/httptoolkit-desktop)"
-  if [ -z "$latest" ]; then
-    echo "HTTP Toolkit: could not fetch the latest version" >&2
-  elif [ "$installed" != "$latest" ]; then
+  latest="$(github_latest httptoolkit/httptoolkit-desktop)" || return 1
+  if [ "$installed" != "$latest" ]; then
     echo "Updating HTTP Toolkit: $installed → $latest"
     httptoolkit_download_install "$latest"
   else
@@ -141,7 +139,7 @@ scrcpy_download_install() {
 
 scrcpy_install() {
   local latest
-  latest="$(github_latest Genymobile/scrcpy)"
+  latest="$(github_latest Genymobile/scrcpy)" || return 1
   echo "Installing scrcpy $latest..."
   scrcpy_download_install "$latest"
 }
@@ -153,10 +151,8 @@ scrcpy_update() {
     echo "scrcpy is not installed, skipping"
     return
   fi
-  latest="$(github_latest Genymobile/scrcpy)"
-  if [ -z "$latest" ]; then
-    echo "scrcpy: could not fetch the latest version" >&2
-  elif [ "$installed" != "$latest" ]; then
+  latest="$(github_latest Genymobile/scrcpy)" || return 1
+  if [ "$installed" != "$latest" ]; then
     echo "Updating scrcpy: $installed → $latest"
     scrcpy_download_install "$latest"
   else
@@ -177,7 +173,7 @@ kotlin_lsp_installed_version() {
 kotlin_lsp_latest() {
   # Release tags look like "kotlin-lsp/v271.3588.0"
   local tag
-  tag="$(github_latest Kotlin/kotlin-lsp)"
+  tag="$(github_latest Kotlin/kotlin-lsp)" || return 1
   echo "${tag##*/v}"
 }
 
@@ -203,7 +199,7 @@ kotlin_lsp_download_install() {
 
 kotlin_lsp_install() {
   local latest
-  latest="$(kotlin_lsp_latest)"
+  latest="$(kotlin_lsp_latest)" || return 1
   echo "Installing Kotlin LSP $latest..."
   kotlin_lsp_download_install "$latest"
 }
@@ -215,10 +211,8 @@ kotlin_lsp_update() {
     echo "Kotlin LSP is not installed, skipping"
     return
   fi
-  latest="$(kotlin_lsp_latest)"
-  if [ -z "$latest" ]; then
-    echo "Kotlin LSP: could not fetch the latest version" >&2
-  elif [ "$installed" != "$latest" ]; then
+  latest="$(kotlin_lsp_latest)" || return 1
+  if [ "$installed" != "$latest" ]; then
     echo "Updating Kotlin LSP: $installed → $latest"
     kotlin_lsp_download_install "$latest"
   else

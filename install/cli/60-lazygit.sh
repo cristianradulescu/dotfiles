@@ -23,13 +23,15 @@ lazygit_download_install() {
 }
 
 lazygit_install() {
-  lazygit_download_install "$(github_latest jesseduffield/lazygit)"
+  local latest
+  latest="$(github_latest jesseduffield/lazygit)" || return 1
+  lazygit_download_install "$latest"
 }
 
 lazygit_update() {
   local installed latest
   installed="$(lazygit_installed_version)"
-  latest="$(github_latest jesseduffield/lazygit)"
+  latest="$(github_latest jesseduffield/lazygit)" || return 1
 
   if [ -z "$installed" ]; then
     echo "$PACKAGE_NAME is not installed, skipping"

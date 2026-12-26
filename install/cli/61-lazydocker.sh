@@ -23,13 +23,15 @@ lazydocker_download_install() {
 }
 
 lazydocker_install() {
-  lazydocker_download_install "$(github_latest jesseduffield/lazydocker)"
+  local latest
+  latest="$(github_latest jesseduffield/lazydocker)" || return 1
+  lazydocker_download_install "$latest"
 }
 
 lazydocker_update() {
   local installed latest
   installed="$(lazydocker_installed_version)"
-  latest="$(github_latest jesseduffield/lazydocker)"
+  latest="$(github_latest jesseduffield/lazydocker)" || return 1
 
   if [ -z "$installed" ]; then
     echo "$PACKAGE_NAME is not installed, skipping"

@@ -31,10 +31,16 @@ is_installed() {
 # ---------------------------------------------------------------------------
 
 # github_latest <owner/repo>
-# Returns the latest release tag (without leading 'v')
+# Prints the latest release tag (without leading 'v'). On failure, prints an
+# error and returns 1, so callers can stop: latest="$(github_latest ...)" || return 1
 github_latest() {
-  curl -s "https://api.github.com/repos/$1/releases/latest" \
-    | grep -Po '"tag_name": "v?\K[^"]*'
+  local version
+  if ! version="$(curl -s "https://api.github.com/repos/$1/releases/latest" \
+    | grep -Po '"tag_name":\s*"v?\K[^"]*')"; then
+    echo "✗ Could not fetch the latest version of $1 (network problem or GitHub API rate limit?)" >&2
+    return 1
+  fi
+  echo "$version"
 }
 
 # ---------------------------------------------------------------------------

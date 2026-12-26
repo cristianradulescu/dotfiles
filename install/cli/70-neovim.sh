@@ -40,13 +40,15 @@ neovim_build_install() {
 }
 
 neovim_install() {
-  neovim_build_install "$(github_latest neovim/neovim)"
+  local latest
+  latest="$(github_latest neovim/neovim)" || return 1
+  neovim_build_install "$latest"
 }
 
 neovim_update() {
   local installed latest
   installed="$(neovim_installed_version)"
-  latest="$(github_latest neovim/neovim)"
+  latest="$(github_latest neovim/neovim)" || return 1
 
   if [ -z "$installed" ]; then
     echo "$PACKAGE_NAME is not installed, skipping"

@@ -27,13 +27,15 @@ clipbrain_build_install() {
 }
 
 clipbrain_install() {
-  clipbrain_build_install "$(github_latest cristianradulescu/clipbrain)"
+  local latest
+  latest="$(github_latest cristianradulescu/clipbrain)" || return 1
+  clipbrain_build_install "$latest"
 }
 
 clipbrain_update() {
   local installed latest
   installed="$(clipbrain_installed_version)"
-  latest="$(github_latest cristianradulescu/clipbrain)"
+  latest="$(github_latest cristianradulescu/clipbrain)" || return 1
 
   if [ -z "$installed" ]; then
     echo "$PACKAGE_NAME is not installed, skipping"

@@ -21,13 +21,15 @@ fzf_download_install() {
 }
 
 fzf_install() {
-  fzf_download_install "$(github_latest junegunn/fzf)"
+  local latest
+  latest="$(github_latest junegunn/fzf)" || return 1
+  fzf_download_install "$latest"
 }
 
 fzf_update() {
   local installed latest
   installed="$(fzf_installed_version)"
-  latest="$(github_latest junegunn/fzf)"
+  latest="$(github_latest junegunn/fzf)" || return 1
 
   if [ -z "$installed" ]; then
     echo "$PACKAGE_NAME is not installed, skipping"
