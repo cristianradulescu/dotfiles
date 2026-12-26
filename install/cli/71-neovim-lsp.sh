@@ -34,8 +34,8 @@ lsp_link_node_servers() {
 # existing machines get it on their next update. The parser extension is rebuilt
 # every time: it only loads in the PHP version it was built with.
 lsp_symfony() {
-  if ! php -r 'exit(PHP_VERSION_ID >= 80401 ? 0 : 1);' 2>/dev/null; then
-    log_info "Symfony Language Server needs PHP 8.4.1+, skipping"
+  if ! is_installed php; then
+    log_info "Symfony Language Server needs PHP, skipping"
     return 0
   fi
 

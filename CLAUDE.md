@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-Personal dotfiles for Ubuntu 24.04/25.10, managed by a custom bash installer framework (no GNU Stow / chezmoi — everything is hand-rolled). It provisions both CLI tools and GUI apps, and symlinks config files from this repo into `~/.config` and `$HOME`.
+Personal dotfiles for Ubuntu 26.04 LTS, managed by a custom bash installer framework (no GNU Stow / chezmoi — everything is hand-rolled). It provisions both CLI tools and GUI apps, and symlinks config files from this repo into `~/.config` and `$HOME`.
 
 ## Commands
 

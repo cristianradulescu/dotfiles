@@ -6,17 +6,6 @@
 PACKAGE_NAME="mdview"
 MDVIEW_DIR=~/Apps/mdview
 
-mdview_supported() {
-  # Needs libadwaita >= 1.8, i.e. Ubuntu 25.10 or newer (24.04 ships 1.5)
-  local version
-  # shellcheck source=/dev/null
-  version="$(. /etc/os-release && echo "$VERSION_ID")"
-  if dpkg --compare-versions "$version" lt 25.10; then
-    log_info "$PACKAGE_NAME needs Ubuntu 25.10+ (libadwaita 1.8), skipping on $version"
-    return 1
-  fi
-}
-
 mdview_build_install() {
   sudo apt install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit-6.0 \
     python3-markdown-it python3-mdit-py-plugins python3-linkify-it python3-pygments
@@ -34,7 +23,6 @@ mdview_build_install() {
 }
 
 mdview_install() {
-  mdview_supported || return 0
   echo "Installing $PACKAGE_NAME..."
   mkdir -p ~/Apps
 

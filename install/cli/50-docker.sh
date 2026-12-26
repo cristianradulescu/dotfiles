@@ -3,7 +3,7 @@
 # Docker setup
 
 PACKAGE_NAME="Docker"
-OS_CODENAME=noble
+OS_CODENAME=resolute
 
 docker_install() {
   echo "Installing $PACKAGE_NAME..."
@@ -15,10 +15,10 @@ docker_install() {
     | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
   sudo apt update
   
-  sudo apt install -y docker-ce=5:28.5.2-1~ubuntu.24.04~noble docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
-  
-  # In case older versions are required
-  #sudo apt install --allow-downgrades docker-ce=5:28.5.2-1~ubuntu.24.04~noble
+  sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
+
+  # In case an older version is required (list them with: apt list -a docker-ce)
+  #sudo apt install --allow-downgrades docker-ce=5:29.3.1-1~ubuntu.26.04~resolute
   #sudo apt-mark hold docker-ce
 
   sudo usermod -aG docker ${USER}
