@@ -4,7 +4,7 @@ vim.lsp.config("lua_ls", {
   settings = {
     Lua = {
       workspace = {
-        checkThirdParty = true,
+        checkThirdParty = false,
         library = {
           vim.env.VIMRUNTIME,
         },
