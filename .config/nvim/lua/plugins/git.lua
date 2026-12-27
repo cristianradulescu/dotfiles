@@ -14,6 +14,11 @@
 --     <leader>gdo   open Diffview (staged + unstaged changes)
 --     <leader>gdc   close Diffview
 --
+--   Diffview panes (buffer-local, while a view is open):
+--     gd / grr / gri   definition / references / implementation, in a new tab.
+--                      The panes of a review have LSP for PHP also where they
+--                      show a commit; see lua/user/php-review.lua
+--
 --   Gitsigns (buffer-local, set in on_attach):
 --     <leader>gbf   full file blame (opens gitsigns blame window)
 --     <leader>gbl   blame annotation for the current line
@@ -36,7 +41,38 @@ return {
   { "tpope/vim-fugitive" },
 
   -- Side-by-side diffs and file history browser
-  { "sindrets/diffview.nvim" },
+  {
+    "sindrets/diffview.nvim",
+    config = function()
+      -- Open the result of an LSP picker in a new tab: in the current window it
+      -- would take the place of a pane and end the diff.
+      local function in_tab(picker)
+        return function()
+          local tabedit = require("fzf-lua.actions").file_tabedit
+          require("fzf-lua")[picker]({
+            jump1_action = tabedit,
+            actions      = { enter = tabedit },
+            -- A file in a commit is fugitive://<repository>//<hash>/<path>. Show
+            -- only what follows the hash, or there is no room for the line.
+            fzf_opts     = { ["--delimiter"] = "[0-9a-f]{40}/", ["--with-nth"] = "-1" },
+          })
+        end
+      end
+
+      -- Note: do not add --imply-local to default_args. When the left side is
+      -- HEAD, as in `main...origin/feature` with main checked out, Diffview
+      -- fails on a diff that contains a binary file.
+      require("diffview").setup({
+        keymaps = {
+          view = {
+            { "n", "gd",  in_tab("lsp_definitions"),     { desc = "Goto definition (new tab)" } },
+            { "n", "grr", in_tab("lsp_references"),      { desc = "Goto references (new tab)" } },
+            { "n", "gri", in_tab("lsp_implementations"), { desc = "Goto implementation (new tab)" } },
+          },
+        },
+      })
+    end,
+  },
 
   {
     "lewis6991/gitsigns.nvim",
