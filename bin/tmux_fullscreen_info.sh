@@ -100,17 +100,17 @@ network() {
         [ -z "$link" ] && link="${icons[i]} $name"
         ;;
       802-3-ethernet)
-        link=$'\U000F0200'
+        link=$' \U000F0200'" Wired"
         ;;
       vpn | wireguard)
-        vpn=$' \U000F0582'
+        vpn=$' (\U000F0582'" VPN active)"
         ;;
     esac
   done <<< "$active"
 
   PROXY_MODE=$(gsettings get org.gnome.system.proxy mode)
   if [[ "$PROXY_MODE" == "'auto'" ]]; then
-    vpn=$' \U000F0582'
+    vpn=$' (\U000F0582'" VPN auto)"
   fi
 
   if [ -z "$link" ]; then

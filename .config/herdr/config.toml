@@ -1,0 +1,164 @@
+# herdr config based on tmux
+
+onboarding = false
+
+[theme]
+name = "catppuccin"
+auto_switch = false
+
+[theme.custom]
+panel_bg = "reset"
+
+[terminal]
+# Like tmux's split-window/new-window without -c: start in ~, not in the current pane's directory.
+# <prefix> _ and <prefix> | below are the ones that keep the current directory
+new_cwd = "home"
+
+[advanced]
+# tmux history-limit is in lines, this is in bytes per pane: ~100000 lines at 192 columns
+scrollback_limit_bytes = 170000000
+
+[ui]
+# Status bar at the bottom, always visible
+tab_bar_position = "bottom"
+hide_tab_bar_when_single_tab = false
+# New windows/tabs open right away, without asking for a name
+prompt_new_tab_name = false
+
+# tmux has no sidebar: start with it collapsed, <prefix> b toggles it
+sidebar_start_collapsed = true
+
+mouse_capture = true
+copy_on_select = true
+
+# set-titles-string "#I:#W"
+window_title = "{tab}:{terminal_title}"
+
+# Right status bar - network, bluetooth, battery (only when the terminal is fullscreen), clock with TZ
+tab_bar_right_separator = " | "
+tab_bar_right = [
+  { type = "command", command = "~/dotfiles/bin/herdr_fullscreen_info.sh", interval_seconds = 5, timeout_seconds = 4 },
+  { type = "command", command = "~/dotfiles/bin/tmux_date.sh", interval_seconds = 5 },
+]
+
+[ui.sound]
+enabled = false
+
+### Keybindings
+[keys]
+# <prefix> C-a sends a literal C-a to the app, no binding needed
+prefix = "ctrl+a"
+reload_config = "prefix+shift+r"
+# Prevent detaching by mistake
+detach = ""
+
+# Split panes with - and \ (the variants that keep the current directory are commands, see below)
+split_horizontal = ["prefix+minus"]
+split_vertical = ["prefix+backslash"]
+
+# Move between panes with <prefix> h,j,k,l
+focus_pane_left = ["prefix+h", "prefix+left"]
+focus_pane_down = ["prefix+j", "prefix+down"]
+focus_pane_up = ["prefix+k", "prefix+up"]
+focus_pane_right = ["prefix+l", "prefix+right"]
+
+cycle_pane_next = "prefix+tab"
+cycle_pane_previous = "prefix+shift+tab"
+rename_pane = "prefix+shift+p"
+
+# Quick tab selection with <prefix> C-h or C-l
+previous_tab = ["prefix+ctrl+h", "prefix+p"]
+next_tab = ["prefix+ctrl+l", "prefix+n"]
+switch_tab = "prefix+1..9"
+new_tab = "prefix+c"
+rename_tab = ["prefix+comma", "prefix+shift+t"]
+
+# Previous pane, in any tab
+last_pane = ["prefix+alt+l", "prefix+semicolon"]
+
+resize_mode = "prefix+r"
+
+swap_pane_left = "prefix+shift+h"
+swap_pane_right = "prefix+shift+l"
+swap_pane_up = "prefix+shift+k"
+swap_pane_down = "prefix+shift+j"
+zoom = "prefix+z"
+copy_mode = "prefix+["
+
+# Sessions -> workspaces
+# goto is the closest to choose-tree
+goto = "prefix+g"
+workspace_picker = "prefix+w"
+rename_workspace = "prefix+shift+w"
+previous_workspace = "prefix+("
+next_workspace = "prefix+)"
+
+# x and & ask for confirmation, see the commands below
+close_pane = ""
+close_tab = ""
+
+settings = "prefix+s"
+open_notification_target = "prefix+o"
+new_worktree = ""
+
+# Split panes with _ and |, in the current directory
+[[keys.command]]
+key = "prefix+_"
+command = '"${HERDR_BIN_PATH% (deleted)}" pane split "$HERDR_ACTIVE_PANE_ID" --direction down --cwd "$HERDR_ACTIVE_PANE_CWD" --focus'
+description = "split down, same directory"
+
+[[keys.command]]
+key = "prefix+|"
+command = '"${HERDR_BIN_PATH% (deleted)}" pane split "$HERDR_ACTIVE_PANE_ID" --direction right --cwd "$HERDR_ACTIVE_PANE_CWD" --focus'
+description = "split right, same directory"
+
+# open popup, centered, 75%x75%, on current dir
+[[keys.command]]
+key = "prefix+alt+p"
+type = "popup"
+command = 'exec "${SHELL:-sh}"'
+description = "popup terminal"
+width = "75%"
+height = "75%"
+
+# open pane with lazygit
+[[keys.command]]
+key = "prefix+alt+g"
+type = "pane"
+command = "lazygit"
+description = "open lazygit"
+
+# Kill pane / tab with confirmation
+[[keys.command]]
+key = "prefix+x"
+type = "popup"
+command = '''bash -c 'read -rn1 -p " Close pane? (y/n) " a; [ "$a" = y ] && "$HERDR_BIN_PATH" pane close "$HERDR_ACTIVE_PANE_ID"' '''
+description = "close pane confirm"
+width = 30
+height = 3
+
+[[keys.command]]
+key = "prefix+&"
+type = "popup"
+command = '''bash -c 'read -rn1 -p " Close tab? (y/n) " a; [ "$a" = y ] && "$HERDR_BIN_PATH" tab close "$HERDR_ACTIVE_TAB_ID"' '''
+description = "close tab confirm"
+width = 30
+height = 3
+
+# break-pane
+[[keys.command]]
+key = "prefix+!"
+command = '"${HERDR_BIN_PATH% (deleted)}" pane move "$HERDR_ACTIVE_PANE_ID" --new-tab --focus'
+description = "move pane to a new tab"
+
+# herdr can't synchronize panes. Closest thing: type one command, run it in every pane of the tab
+[[keys.command]]
+key = "prefix+ctrl+s"
+type = "popup"
+command = '''bash -c 'read -erp " run in all panes> " c && [ -n "$c" ] && "$HERDR_BIN_PATH" pane list | jq -r --arg t "$HERDR_ACTIVE_TAB_ID" ".result.panes[] | select(.tab_id == \$t).pane_id" | while read -r p; do "$HERDR_BIN_PATH" pane run "$p" "$c"; done' '''
+description = "run a command in all panes of the tab"
+width = "60%"
+height = 3
+
+[ui.toast]
+delivery = "herdr"
