@@ -79,7 +79,7 @@ battery() {
   printf '%s %s%%%s' "$icon" "$cap" "$extra"
 }
 
-# Wifi (signal icon + connection name) or ethernet, a VPN icon when one is up, "offline" otherwise
+# Wifi (signal icon + connection name) or ethernet, plus VPN and proxy labels when active, "offline" otherwise
 network() {
   local active
   active=$(nmcli -t -f TYPE,NAME,DEVICE connection show --active 2>/dev/null) || return
@@ -87,7 +87,7 @@ network() {
   # nmcli escapes ':' inside names as '\:' - swap it for a placeholder so splitting on ':' works
   active=${active//\\:/$'\x1f'}
 
-  local type name dev link= vpn=
+  local type name dev link='' vpn='' proxy=''
   while IFS=: read -r type name dev; do
     name=${name//$'\x1f'/:}
     case $type in
@@ -100,7 +100,7 @@ network() {
         [ -z "$link" ] && link="${icons[i]} $name"
         ;;
       802-3-ethernet)
-        link=$' \U000F0200'" Wired"
+        link=$'\U000F0200'" Wired"
         ;;
       vpn | wireguard)
         vpn=$' (\U000F0582'" VPN active)"
@@ -108,9 +108,9 @@ network() {
     esac
   done <<< "$active"
 
-  PROXY_MODE=$(gsettings get org.gnome.system.proxy mode)
-  if [[ "$PROXY_MODE" == "'auto'" ]]; then
-    vpn=$' (\U000F0582'" VPN auto)"
+  # GNOME's automatic (PAC) proxy, set by dev-setup/proxy/start-proxy.sh - independent of a local VPN
+  if [ "$(gsettings get org.gnome.system.proxy mode 2>/dev/null)" = "'auto'" ]; then
+    proxy=$' (\U000F048D'" Proxy auto)"
   fi
 
   if [ -z "$link" ]; then
@@ -125,7 +125,7 @@ network() {
     limited) state=' (no internet)' ;;
   esac
 
-  printf '%s%s%s' "$link" "$state" "$vpn"
+  printf '%s%s%s%s' "$link" "$state" "$vpn" "$proxy"
 }
 
 # Connected bluetooth devices (icon + battery when reported); nothing when none are connected

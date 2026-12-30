@@ -34,11 +34,12 @@ copy_on_select = true
 # set-titles-string "#I:#W"
 window_title = "{tab}:{terminal_title}"
 
-# Right status bar - network, bluetooth, battery (only when the terminal is fullscreen), clock with TZ
+# Right status bar - network, bluetooth, battery (only when the terminal is fullscreen), clock with TZ, host
 tab_bar_right_separator = " | "
 tab_bar_right = [
   { type = "command", command = "~/dotfiles/bin/herdr_fullscreen_info.sh", interval_seconds = 5, timeout_seconds = 4 },
   { type = "command", command = "~/dotfiles/bin/tmux_date.sh", interval_seconds = 5 },
+  { type = "hostname" },
 ]
 
 [ui.sound]
